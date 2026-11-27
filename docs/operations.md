@@ -329,8 +329,6 @@ github-release / pypi 降级），GitHub Release 已生成；`v2.4.0` tag 已于
       推下一个 `v*` tag 同样触发全通道。
    3. 等 Actions → Release workflow 跑完，在 pypi job 确认 `Upload to PyPI` 成功，
       并访问 `https://pypi.org/project/prompt-master/<版本>/` 核对。
-   3. 等 Actions → Release workflow 跑完，在 pypi job 确认 `Upload to PyPI` 成功，
-      并访问 `https://pypi.org/project/prompt-master/<版本>/` 核对。
 
    > PyPI 是唯一的真凭据门槛；上传路径无需再造（脚本 `--check`、twine `--username __token__`、
    >   env 传递均已见 release.yml 实测跑通）。`TWINE_PASSWORD` 会作为 `PYPI_TOKEN` 的等价后备

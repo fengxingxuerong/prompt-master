@@ -155,7 +155,7 @@ python run.py diff --base-ref origin/main prompts/我的提示词.md
    缓存默认每进程一份、限流是进程内滑窗。单进程才成立的东西别横向复制；跨进程台账的实测见 `docs/operations.md`。
 4. **版本号只有一个事实源**：产品 `pm/__init__.py:__version__` 与网关 `GATEWAY_VERSION` 各自独立；
    git tag 那条 `v1.x` 是**套件**发布线（见 [Releases](https://github.com/fengxingxuerong/prompt-master/releases)），别拿它当产品版本。
-5. **安全豁免 W7/W8/W9 未正式收回**（`releases/suite/security-waiver.html`）；公网暴露前必须处理。
+5. **安全豁免 W7/W8 已收回，W9 待 owner**（`releases/suite/security-waiver.html`）：三服务已缺省 fail-closed、自由文本入岸掩码；公网暴露前只需确认桌面明文密钥文件是否作废重发。
 
 </details>
 

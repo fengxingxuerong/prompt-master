@@ -145,8 +145,7 @@ Full experiment log, including the self-audit that found the fabricated anchors:
    in-process rate limiter. See `docs/operations.md` for the cross-process ledger tests.
 4. **One source of truth for versions**: product version in `pm/__init__.py`, gateway in `GATEWAY_VERSION`
    (independent); the git tag `v1.x` is the *suite* release line, not the product version.
-5. **Security exemptions W7/W8/W9 are still open** (`releases/suite/security-waiver.html`); handle these
-   before exposing anything to the public internet.
+5. **W7/W8 security exemptions are closed; W9 remains owner-only** (`releases/suite/security-waiver.html`): the three services now fail closed and mask free-text PII on intake. Before public exposure, decide whether to revoke the desktop plaintext key file.
 
 </details>
 
