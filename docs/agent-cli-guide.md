@@ -191,6 +191,7 @@ python run.py --dry-run --task "分析销售数据并给出结论" --cases-file 
 python run.py dataset add support --cases-file case_templates/customer_service.json --description "客服首版"
 python run.py dataset add support --cases-file case_templates/customer_service_v2.json
 python run.py dataset show support --version 1 --json
+python run.py dataset check support:1 --json       # 零调用体检该版本的断言资格与结构
 python run.py dataset diff support --from-version 1 --to-version 2 --json
 python run.py --task "回答客服问题" --dataset support:1 --dry-run
 python run.py submit --task "回答客服问题" --dataset support:1   # 异步入口同样支持
@@ -199,6 +200,8 @@ python run.py submit --task "回答客服问题" --dataset support:1   # 异步�
 - 存储目录由 `PM_DATASET_DIR` 指定，默认 `<当前目录>/datasets`（已 gitignore）；文件名是 `<名称>.json`。
 - `add` 只追加版本，不覆盖旧快照；每版带用例数、UTC 时间与规范化 JSON 的 SHA-256。
 - 写入使用跨进程锁和唯一临时文件原子替换；名称限 1–64 位字母/数字/点/下划线/连字符。
+- `add` 在写入前拒绝非法 `mode` 与非法 `contains-any.expected`；`check` 复用 `check --cases-file`
+  的三态裁决与退出码（`0` 无结构问题/仅未决，`1` 有结构问题），不会新造一套数据集分数。
 - 单版最多 1000 条，但同步优化入口仍限 8 条（与 `--cases-file` 相同）；`--dataset` 与
   `--cases-file` 互斥。`diff` 按用例序号比较，增删尾部用例，中间变化逐条列出。
 
@@ -224,7 +227,9 @@ python run.py experiment matrix.json --json             # 顺序跑完所有格�
 
 - 最多 8 个提示词 × 8 个模型、20 格；顺序执行，单格异常不阻断后续格，失败证据仍落盘。
 - 产物在 `PM_LOG_DIR/experiments/<id>/`：`config.json`（可重放配置）、逐格 run/report、
-  `summary.json` 与 `summary.md`。每格结束就更新汇总，Ctrl+C 不会丢掉已完成格。
+  `summary.json`、`summary.md` 与 `summary.csv`。每格结束就更新汇总，Ctrl+C 不会丢掉已完成格。
+- 汇总记录代码 commit、PromptMaster 版本、配置 SHA-256、评委模型/端点身份与 UTC 起止时间；
+  逐格保留 `ci_lower`、`noise`、run_id 和产物路径。CSV 使用 UTF-8 BOM，并中和公式注入文本。
 - 排名先看均分，再看相对各自基线的 Δ；**均分与 Δ 只是方向参考，不是显著性结论**。
 - 退出码：`0` 所有格完成；`2` 配置/数据集错误；`3` 至少一格运行失败。提示词本身未达标不等于矩阵失败。
 

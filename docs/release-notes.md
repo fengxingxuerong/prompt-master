@@ -16,7 +16,8 @@
 证据仍落盘；每格结束即更新汇总，Ctrl+C 不丢已完成格。凭证只接受 `api_key_env` 环境变量名，
 不接受明文 `api_key`；未设置的环境变量开跑前报错。产物在
 `PM_LOG_DIR/experiments/<id>/`：可重放 `config.json`、逐格 run/report、`summary.json` /
-`summary.md`，排名补保守下界与噪声列并落档代码 commit、配置 SHA256、评委身份。退出码
+`summary.md` / `summary.csv`，排名补保守下界与噪声列并落档代码 commit、配置 SHA256、评委身份；
+CSV 兼容 Excel 并中和公式注入文本。退出码
 `0` / `2`（配置或数据集错误）/ `3`（至少一格运行失败）——**提示词本身未达标不算矩阵失败**。
 `--dry-run` 零调用、零出网、不落盘。
 

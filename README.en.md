@@ -27,7 +27,7 @@ prompt is going to misbehave before you pay for anything.
 | You already have a draft, want obvious defects first | `run.py check --prompt-file x.md` | **zero calls, offline** |
 | Block only *newly introduced* defects in **your own repo's** CI | `run.py diff --base-ref origin/main x.md` | **zero calls** |
 | Know the call budget before spending | `run.py --dry-run --task "…"` | **zero calls** |
-| Compare prompt drafts and target models on one fixed exam | `run.py experiment matrix.json --dry-run` | estimate is free; execution is billed |
+| Compare prompt drafts and target models on one fixed exam | `run.py experiment matrix.json --dry-run` | free estimate; billed execution with per-cell isolation, provenance, and Markdown/CSV summaries |
 | First real run — check the endpoint is alive | `run.py --preflight` | a few calls |
 | Run the full loop in a terminal | `run.py --task "…"` (interactive: quotes first, asks y/N) | billed |
 | Long run without holding a terminal | `python run_server.py` + `run.py submit --task "…"`, then `run.py wait <run_id>` | billed |

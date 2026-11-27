@@ -231,3 +231,51 @@ HTML/API/raw 三路 404——不存在或已改名；TextGrad 的 org 已从 `pu
 采纳的 7 项没有一项在界面侧算分：全部是"把同一份读数摆得更近、更快到达"。
 判据仍然只出自 `run.py`，出口仍然只有 `pm/cliforward.py` 一个 —— 桌面端与面板共用它，
 `tests/test_panel.py` 与 `tests/test_desktop.py` 分别钉住"界面读数 = 当场 CLI 读数"。
+
+## 第五轮（2026-11-26）：把对标对象换成"可复现实验"
+
+> 方法：只读 promptfoo、Langfuse、Braintrust 的官方文档，核对声明式配置、数据集版本、
+> Schema 校验、实验数据模型与结果比较。star 数不是本轮证据，未重新实测的不写。
+> 采纳门槛：**不新增评分判据、不引入云端依赖、不把方向性排名包装成统计结论**。
+
+### 1. 一手来源与可借鉴点
+
+| 来源 | 文档明确写出的机制 | 对本产品的意义 |
+|---|---|---|
+| [promptfoo Configuration](https://www.promptfoo.dev/docs/configuration/guide/) | `prompts` × `providers` × `tests` 自动形成矩阵；`assert` 与用例分离；测试可拆文件、glob 与 CSV | 多提示词/多模型对比应是**同一份用例与同一组断言**的笛卡尔积，不是各跑各的 |
+| [Langfuse Datasets](https://langfuse.com/docs/evaluation/experiments/datasets) | 数据集项变更产生版本；实验可钉住历史版本；`inputSchema` / `expectedOutputSchema` 自动拒绝非法项 | 版本化不能只存文件，还要在**写入边界**校验结构，并让实验引用不可变快照 |
+| [Langfuse Experiments Data Model](https://langfuse.com/docs/evaluation/experiments/data-model) | `DatasetRun` 记录 `datasetId` 与 run metadata；`DatasetRunItem` 把每条输入连到 trace/observation/score | 实验身份至少应包含数据集、运行配置与逐项结果，单凭一个均分无法复现 |
+| [Langfuse Dataset Run Comparison](https://langfuse.com/changelog/2024-11-18-dataset-runs-comparison-view) | 多次实验可并排看每条用例的输出、分数、延迟与成本 | 汇总排名之外还要能下钻到逐格 run/report；导出应保留同样的关联键 |
+| [Braintrust Datasets](https://docs.braintrust.dev/annotate/datasets) | 版本化数据集、快照、Schema、标签与记录级过滤；实验钉版本 | 与 Langfuse 同向：**数据集是一等对象**，不是跑批时临时读的一次性文件 |
+
+### 2. 已吸收并落地的能力
+
+| # | 借鉴点 | 落地 |
+|---|---|---|
+| R1 | promptfoo 的声明式矩阵 | `run.py experiment <config>`：同数据集 × 多原稿 × 多目标模型，顺序运行、逐格隔离、`--dry-run` 先报价 |
+| R2 | Langfuse/Braintrust 的版本钉定 | `run.py dataset add/show/diff` + `--dataset name:version`；每版带规范化内容 SHA-256，矩阵开跑前把 latest 解析成具体版本 |
+| R3 | Langfuse 的 Schema 校验 | `dataset add` 在写入前拒绝非法 `mode` 与非法 `contains-any.expected`；不把明显坏数据留在历史里 |
+| R4 | 同一套判据服务所有入口 | `dataset check` 复用 `casesaudit` 与 `check --cases-file` 的三态裁决，不另造"数据集专用分数" |
+| R5 | 实验元数据与逐项关联 | 产物记录代码 commit、PromptMaster 版本、配置 SHA-256、评委模型/端点身份、UTC 起止时间；每格保留 run_id 与 run/report 路径 |
+| R6 | 比较时保留不确定性 | 汇总增加 `ci_lower` 与 `noise`，Markdown/CSV 与均分、基线、Δ 同列；仍明确"不是显著性结论" |
+| R7 | 可导出的实验结果 | `summary.csv` 用 UTF-8 BOM 兼容 Excel，保留 prompt/model/run 关联；文本单元格中和 `= + - @` 公式注入 |
+
+对应实现：`pm/datasets.py`、`pm/cli/datasetcmd.py`、`pm/cli/experiment.py`。
+第三轮 N10 的"声明式 eval 记录 / 数据集版本"到此**已完成最小可用版本**，不再列为待办。
+
+### 3. 明确不采纳
+
+| 竞品能力 | 不采纳理由 |
+|---|---|
+| 云端数据集、Web 实验台、团队协作与账号体系 | 本产品保持本地文件与零出网可用；引入账号/服务会改变交付形态 |
+| 按时间戳的数据集版本 | 本地追加整数版本 + 内容哈希更易读、可 diff；时间戳仍保留在每版元数据中 |
+| 生产 trace 批量提升为数据集 | 需要先定义脱敏、采样与人工复核边界；当前用例入口已够用，不直接搬运营数据 |
+| 多模态数据集（图片/音频/文档） | 当前 target/断言链只接受文本与结构化 JSON；扩媒体会同时扩成本、安全与评分面 |
+| 自动搜索最优提示词 | 维持第三轮 N13：评委判别力证据不足时，搜索优化的是量具读不出的那一维 |
+
+### 4. 本轮没有证明什么
+
+- 矩阵跑通**不证明**某个提示词或模型更好；均分、Δ、保守下界与噪声都只是方向参考。
+- `dataset check` 只证明考卷结构与断言资格，不证明用例有区分度，更不证明优化有效。
+- 真实多模型稳定性仍缺一轮同数据集、同评委、重复采样的付费端点证据；不能用假后端结果替代。
+- 下一步的瓶颈仍是所有者人工标注与真实端点复核，不是继续增加平台功能。

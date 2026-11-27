@@ -109,8 +109,8 @@ python run.py calibrate --aggregate     # 零调用，纯账本重算
 | 版本差分 | `run.py diff A B` / `--base-ref origin/main x.md` | **零调用**：改了什么、修好几条、新引入几条；适合放进你自己的 CI |
 | 改动门禁 | `run.py gate` | **零调用**：只拦本次**新引入**的规则失败模式（判增量不判绝对值）。⚠️ 对象是 Python 模块里的「全大写 = 字符串常量」提示词模板（默认 `pm/prompts.py`）；**markdown 提示词文件走 `diff --base-ref`**（实测：把 `.md` 喂给 `gate` 会退 2 报"源码无法解析"） |
 | 事实断言 | `--cases-file cases.json --assert-mode rule` | `exact` / `contains` / `contains-any` / `not-contains` / `regex` 可一票否决；`custom:<名>` 可挂你自己的断言函数 |
-| 版本化考卷 | `run.py dataset add/show/diff` + `--dataset name:version` | 追加版本、内容哈希、跨进程原子写；同一版本可重复评测 |
-| 实验矩阵 | `run.py experiment matrix.json --dry-run` | 同数据集 × 多原稿 × 多目标模型，顺序运行、逐格隔离、统一评委口径 |
+| 版本化考卷 | `run.py dataset add/show/check/diff` + `--dataset name:version` | 追加版本、写入校验、内容哈希、零调用体检；同一版本可重复评测 |
+| 实验矩阵 | `run.py experiment matrix.json --dry-run` | 同数据集 × 多原稿 × 多目标模型；逐格隔离、溯源元数据、Markdown/CSV 汇总 |
 | 资产与校准 | `run.py library` / `history` / `calibrate` | 达标成品检索与导出 · Δ 显著性 · 评委可信度 |
 | 图形入口 | `run.py panel` / `run.py desktop` | 浏览器小窗 / 原生窗口（桌面端是**可选附件**，不随 `pip install .` 安装） |
 
