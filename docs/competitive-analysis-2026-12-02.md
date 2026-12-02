@@ -77,7 +77,7 @@
 
 - **一条命令接入**：Action 增加 `sarif: true` 输入，自动生成 `prompt-master.sarif` 并暴露路径；文档给 copy-paste 工作流。
 - ✅ **pre-commit hook**：`.pre-commit-hooks.yaml` + `prompt-master-precommit`；默认扫 `prompts/**/*.md|txt`，本地先拦，比 CI 更快。
-- **公开 demo**：一个静态页展示 `check` 的真实终端输出（不是再做一个在线优化器）；把"零调用"作为首屏卖点。
+- ✅ **本地静态 demo**：`docs/demo/index.html`，单文件、无外部依赖，首屏就是 `check` 的真实改前/改后输出；公开托管暂未做（需要发布链接，先把内容定稿）。
 - **英文首屏**：README.en 增加 30 秒 quickstart 与 SARIF 示例，当前英文版仍偏"工程状态"。
 
 ### P2（有需求再做）

@@ -223,5 +223,6 @@ releases/           三服务套件与历史发布快照（不是本产品）
 | 同类项目对照与产品边界（promptfoo / prompt-optimizer / Opik / DeepEval） | [`docs/competitive-analysis-2026-12-02.md`](docs/competitive-analysis-2026-12-02.md) |
 | 逐轮迭代账本 | [`docs/iteration/iteration-ledger.md`](docs/iteration/iteration-ledger.md) |
 | 一份交付报告长什么样 | [`docs/sample-report.md`](docs/sample-report.md) |
+| 零调用审计的静态 demo（单文件，本地打开） | [`docs/demo/index.html`](docs/demo/index.html) |
 | 给别的 Agent 用的技能说明 | [`docs/agent-skill.md`](docs/agent-skill.md) |
 | 本仓第二块东西：`releases/` 里的套件三服务 | [`docs/suite/README.md`](docs/suite/README.md) |
