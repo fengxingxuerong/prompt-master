@@ -21,6 +21,9 @@
    （2026-09-12 评审新增：OPTIMIZER_SYSTEM 一直要求"总数 ≤10 条"，但只靠模型自检清单执行，
    真实交付物实测 18 / 15 / 10 / 6 条，前两轮超标且 [关键约束] 与 [约束] 大面积语义重复。
    「元话语泄漏」上了硬闸，「约束超载」却靠自觉是双标——同一待遇：代码侧确定性校验 + 带 hint 重试）
+5. 边界示例丢事实（example_fact_drop）：示例输入有具体实体/数值，示例输出却只用
+   「无法判断/数据缺失」收尾，一个都不复述——目标模型会照着示例丢掉输入里已有的数据。
+   源于 2026-12-02 run 658ed84f4749 的真实事故（示例写「华东=120万」、输出不提华东）。
 
 用法：
 - optimize_node / revise_node 生成后调用，不合格自动带 hint 重试一次
@@ -534,6 +537,101 @@ def blanket_missing_branch(prompt: str) -> bool:
     return False
 
 
+_EXAMPLE_SECTION_HEAD_RE = re.compile(
+    r"(?m)^\s*(?:\[[^\]\n]*示例[^\]\n]*\]|#{1,6}\s*[^\n]*示例[^\n]*)\s*$"
+)
+_SECTION_BOUNDARY_RE = re.compile(r"(?m)^\s*(?:\[[^\]\n]+\]|#{1,6}\s+\S)")
+_EXAMPLE_BLOCK_SPLIT_RE = re.compile(r"\n(?=\s*(?:[-*]\s*)?(?:示例)?输入)")
+_EXAMPLE_NUMBER_RE = re.compile(
+    r"\d+(?:\.\d+)?\s*(?:万|亿|%|元|美元|美金|块|个|条|次|人|天|台|件|套)"
+)
+_EXAMPLE_ENTITY_RE = re.compile(r"([\u4e00-\u9fff]{2,4})\s*=\s*\d")
+_EXAMPLE_UNCERTAIN_RE = re.compile(
+    r"无法判断|无法分析|不能判断|无法确定|无数据|数据缺失|无可用数据"
+)
+
+
+def _example_sections(prompt: str) -> list[str]:
+    """只取 [示例]/[边界示例]/## 示例 段；没有示例段就不参判。
+
+    为什么必须限定段（2026-12-02 语料误伤）：R39 的约束里写着「每个信息源至少1条内容」
+    和「输入完全为空……仅输出今日无数据」，整份提示词被当成一个示例块后，
+    「1条」被误判成「示例输入里的事实」——规则再准也会把合格提示词判红。
+    """
+    text = prompt or ""
+    heads = list(_EXAMPLE_SECTION_HEAD_RE.finditer(text))
+    sections: list[str] = []
+    for i, head in enumerate(heads):
+        start = head.end()
+        end = heads[i + 1].start() if i + 1 < len(heads) else len(text)
+        boundary = _SECTION_BOUNDARY_RE.search(text, start, end)
+        if boundary:
+            end = boundary.start()
+        sections.append(text[start:end])
+    return sections
+
+
+def _example_needles(input_part: str) -> tuple[set[str], list[str]]:
+    """从示例输入里抽「必须被复述」的实体/带单位数值。"""
+    tokens: list[str] = [m.group(0).strip() for m in _EXAMPLE_NUMBER_RE.finditer(input_part)]
+    # 只收带金额/数量单位的数值，以及 `华东=120万` 这类键值实体。
+    # 不收裸数字与「8 年/10 年」这类时间跨度：它们经常只是背景描述，
+    # 示例输出说「无法判断趋势」时不必逐字复述，收了会误伤（2026-12-02 实测）。
+    for m in _EXAMPLE_ENTITY_RE.finditer(input_part):
+        name = re.sub(r"^(?:如|例如|比如|例|、|，|,|（|\(|及)+", "", m.group(1)).strip()
+        if len(name) >= 2:
+            tokens.append(name)
+
+    needles = {t for t in tokens if t}
+    for token in tokens:
+        core = re.match(r"\d+(?:\.\d+)?", token)
+        if core:
+            needles.add(core.group(0))
+    return needles, tokens
+
+
+def _example_drop_reason(block: str) -> str | None:
+    """一个示例块若丢事实，返回可读原因；否则 None。"""
+    if "输出" not in block:
+        return None
+    input_part, output_part = block.split("输出", 1)
+    if not input_part.strip():
+        return None
+
+    needles, tokens = _example_needles(input_part)
+    if not needles:
+        return None
+    out_norm = re.sub(r"\s+", "", output_part)
+    if any(n in out_norm for n in needles):
+        return None
+    if not _EXAMPLE_UNCERTAIN_RE.search(output_part):
+        return None
+    return f"输入含「{'、'.join(tokens[:4])}」，输出未复述任何具体实体/数值"
+
+
+def example_fact_drop(prompt: str) -> list[str]:
+    """边界示例是否把输入里已有的具体实体/数值省略成「无法判断/数据缺失」。
+
+    真实事故（2026-12-02 run 658ed84f4749）：交付提示词的 [边界示例] 写的是
+    「输入仅含单季度区域销售额（如华东=120万、西南=12万）」，示例输出却只有
+    「无法判断时间趋势 / 数据缺失」——没有复述华东、西南或任何一个数值。
+    目标模型照着示例学，case#0 的输出因此丢掉了「华东」，事实断言直接失败。
+
+    判据只抓**确定性形态**，不做语义猜测：
+    - 只检查 [示例]/[边界示例]/## 示例 段，没有示例段的提示词不参判；
+    - 示例块以「输入」开头、块内出现「输出」；
+    - 输入侧有带金额/数量单位的数值或「华东=120万」这类实体；
+    - 输出侧一个都没复述，且出现「无法判断/无数据/数据缺失」等不确定性措辞。
+    输入侧没有具体事实（如「输入完全为空」）的示例不参判。
+    """
+    return [
+        reason
+        for section in _example_sections(prompt)
+        for block in _EXAMPLE_BLOCK_SPLIT_RE.split(section)
+        if (reason := _example_drop_reason(block)) is not None
+    ]
+
+
 def _structural_tags(line: str, pattern: re.Pattern[str]) -> list[str]:
     """该行里处于**行首或行尾**的标签；夹在句子中间的散文引用一律不算。
 
@@ -763,6 +861,22 @@ class QualityReport:
         return "; ".join(i.detail for i in self.issues)
 
 
+def _example_fact_issues(prompt: str) -> list[QualityIssue]:
+    dropped_examples = example_fact_drop(prompt)
+    if not dropped_examples:
+        return []
+    return [
+        QualityIssue(
+            "example_fact_drop",
+            "边界示例丢失输入事实："
+            + "；".join(dropped_examples[:2])
+            + "。示例输出必须复述输入里已有的关键实体/数值，"
+            "不能用一个「无法判断/数据缺失」把明摆着的数据盖掉——"
+            "目标模型会照着示例丢事实，事实断言会因此失败",
+        )
+    ]
+
+
 def check_prompt_quality(prompt: str) -> QualityReport:
     """对生成的提示词做确定性规则检查，返回问题列表（空 = 合格）。"""
     issues: list[QualityIssue] = []
@@ -809,6 +923,8 @@ def check_prompt_quality(prompt: str) -> QualityReport:
                 "②输入非空但部分字段缺失 → 保留骨架、已有数据照常输出，只对缺失字段标注「数据缺失」",
             )
         )
+
+    issues.extend(_example_fact_issues(prompt))
 
     delim = delimiter_problems(prompt)
     if delim:
