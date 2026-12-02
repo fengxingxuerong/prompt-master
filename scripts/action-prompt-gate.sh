@@ -110,6 +110,25 @@ for f in $PATHS; do
 done
 
 echo "体检 $checked 个文件，跳过 $skipped 个，新引入 $regressed 个"
+if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+  {
+    echo "## PromptMaster 提示词门禁"
+    echo
+    if [ "$no_baseline" -eq 1 ]; then
+      echo "**未做判定**：本次没有可对比的基线（新分支首次推送或 base-ref 为空）。"
+    elif [ "$regressed" -eq 0 ]; then
+      echo "**通过**：$checked 个体检文件里没有新引入的规则问题（跳过 $skipped 个）。"
+    else
+      echo "**拦下**：$regressed/$checked 个文件相对 \`$BASE_REF\` 新引入了规则问题（跳过 $skipped 个）。"
+    fi
+    echo
+    echo "| 体检 | 跳过 | 新引入 |"
+    echo "|---:|---:|---:|"
+    echo "| $checked | $skipped | $regressed |"
+    echo
+    echo "完整差分在 job 日志里；只想本地复现：\`prompt-master diff --base-ref $BASE_REF --no-diff <file>\`。"
+  } >>"$GITHUB_STEP_SUMMARY"
+fi
 if [ -n "${GITHUB_OUTPUT:-}" ]; then
   {
     echo "checked=$checked"

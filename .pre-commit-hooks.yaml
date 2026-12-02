@@ -1,0 +1,18 @@
+# 给**使用方仓库**的 pre-commit 钩子清单（不是本仓自己的 .pre-commit-config.yaml）。
+# 用法：
+#   - repo: https://github.com/fengxingxuerong/prompt-master
+#     rev: main            # 本钩子尚未进 tag；发版后改成固定 tag/commit
+#     hooks:
+#       - id: prompt-master-check
+#
+# 默认只扫 prompts/ 下的 md/txt，避免把 README、docs 当提示词误报。
+# 提示词放在别处时，在使用方配置里覆盖 files 即可：
+#   files: '^(skills|agents)/.*\.(md|txt)$'
+- id: prompt-master-check
+  name: PromptMaster prompt check
+  description: 零调用体检提示词；命中确定性规则时退出码 1
+  entry: prompt-master-precommit
+  language: python
+  files: '(^|/)prompts/.*\.(md|txt)$'
+  require_serial: true
+  stages: [pre-commit, manual]

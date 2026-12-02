@@ -127,6 +127,8 @@ Full experiment log, including the self-audit that found the fabricated anchors:
 - **GitHub-native output.** `check --sarif` emits SARIF 2.1.0, so zero-call findings land in
   GitHub Code Scanning / PR annotations instead of scrolling a CI log. `--json` stays the agent format;
   the two are mutually exclusive by design.
+- **Local pre-commit hook.** `.pre-commit-hooks.yaml` exposes `prompt-master-check`; it audits
+  `prompts/**/*.md|txt` before the commit and returns the worst exit code across files.
 - **Judge calibration as a first-class feature.** `run.py calibrate` reports MAE, bias, rank correlation,
   pass/fail agreement (κ), and discrimination (AUC with confidence intervals) against human anchors.
   Promptfoo scores outputs; it does not tell you whether its scorer is any good.
@@ -139,7 +141,7 @@ Full experiment log, including the self-audit that found the fabricated anchors:
 
 | Item | Value |
 |---|---|
-| Tests | **2,289 collected**, no API key, no live network |
+| Tests | **2,292 collected**, no API key, no live network |
 | Coverage | gated at floor 92 on `pm/` and floor 93 on `pm/modelhub/*`; measured values drift per round — the only maintained table lives in `docs/operations.md` (this README no longer copies snapshots) |
 | CI | GitHub Actions: Linux matrix (3.11 / 3.12 / 3.13) + a Windows job; ruff + mypy + coverage ratchet |
 | Interfaces | CLI (15 subcommands) · REST · MCP (13 tools) · zero-call local panel · optional Tkinter desktop (`extras/`, project-aware: read-only scan → one analysis call → prompt; free scan without a key) |

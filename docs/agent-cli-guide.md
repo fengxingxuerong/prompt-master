@@ -61,6 +61,12 @@ python run.py check --prompt-file 我的提示词.md --sarif > prompt-master.sar
 #    "results":[{"ruleId":"constraint_overload","level":"warning","locations":[...]}]}]}
 # 注意：--cases-file 目前只支持文本/JSON；SARIF 只覆盖提示词体检。
 
+# pre-commit（使用方仓库）：默认扫 prompts/ 下 md/txt，命中即退 1
+# - repo: https://github.com/fengxingxuerong/prompt-master
+#   rev: main
+#   hooks:
+#     - id: prompt-master-check
+
 # 同样零调用，改体检一份用例集：先数清它有几票真能挡住差输出，再决定要不要为它花钱
 python run.py check --cases-file case_templates/sales_analysis.json --json
 # contains-any: {"input":"...","expected":["甲","乙"],"mode":"contains-any"}

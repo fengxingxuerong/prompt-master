@@ -387,6 +387,7 @@ def _run_gate(
 ) -> tuple[subprocess.CompletedProcess[str], str]:
     """起一次 Action 执行体：真 git 仓库 + 真 CLI + 真 GITHUB_OUTPUT。"""
     out_file = repo / "ghout.txt"
+    summary_file = repo / "ghsummary.md"
     env = dict(os.environ)
     env.update(
         {
@@ -396,6 +397,7 @@ def _run_gate(
             # 测的是接线与判据，不是"包装没装对"，后者由 tests/test_packaging.py 管。
             "PM_CLI": f"{_posix(sys.executable)} {_posix(ROOT / 'run.py')}",
             "GITHUB_OUTPUT": _posix(out_file),
+            "GITHUB_STEP_SUMMARY": _posix(summary_file),
         }
     )
     proc = subprocess.run(
@@ -426,11 +428,16 @@ def test_action_gate_flags_a_real_regression_and_passes_a_clean_file(tmp_path) -
     assert "::error file=prompts/p.md" in proc.stdout
     assert "regressed=1" in ghout and "checked=1" in ghout
     assert "suppressive_rule" in proc.stdout, "要能看见是哪条规则被新引入"
+    summary = (repo / "ghsummary.md").read_text(encoding="utf-8")
+    assert "## PromptMaster 提示词门禁" in summary
+    assert "**拦下**" in summary and "| 1 | 0 | 1 |" in summary
 
     _git(repo, "checkout", "-q", "--", "prompts/p.md")
     proc, ghout = _run_gate(repo, paths="prompts/p.md", base_ref="HEAD")
     assert proc.returncode == 0, f"干净版反被判红：{proc.stdout}\n{proc.stderr}"
     assert "regressed=0" in ghout
+    summary = (repo / "ghsummary.md").read_text(encoding="utf-8")
+    assert "**通过**" in summary
 
     (repo / "prompts" / "new.md").write_text(CLEAN, encoding="utf-8")
     proc, ghout = _run_gate(repo, paths="prompts/new.md", base_ref="HEAD")

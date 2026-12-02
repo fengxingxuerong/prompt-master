@@ -165,6 +165,24 @@ python run.py diff --base-ref origin/main prompts/我的提示词.md
 从仓库根运行，SARIF 里的 `artifactLocation.uri` 才是仓库相对路径；`--json` 与 `--sarif`
 互斥，`--cases-file` 目前只支持文本/JSON 出口（SARIF 只覆盖提示词体检）。
 
+**本地先拦**（pre-commit，零调用）：
+
+```yaml
+# .pre-commit-config.yaml
+- repo: https://github.com/fengxingxuerong/prompt-master
+  rev: main            # 本钩子尚未进 tag；发版后改成固定 tag/commit
+  hooks:
+    - id: prompt-master-check
+```
+
+默认只扫 `prompts/` 下的 `.md` / `.txt`，避免把 README、docs 当提示词误报；
+提示词放在别处时，在 hook 配置里覆盖 `files`：
+
+```yaml
+    - id: prompt-master-check
+      files: '^(skills|agents)/.*\.(md|txt)$'
+```
+
 <details>
 <summary><b>已知边界（按会不会骗到你排序）—— 阅读前先知道这些</b></summary>
 
@@ -188,7 +206,7 @@ pm/                 产品实现（nodes/ 图节点、cli/ 命令、modelhub/ �
 run.py run_server.py  两个入口薄壳（真实逻辑在 pm/cli/、pm/server.py）
 docs/               agent-cli-guide（CLI）· rest-api（HTTP）· operations（验证/部署/门禁）
                     evaluation（评分方法学与实测）· agent-skill · suite/（三服务）
-tests/              pytest 用例（CI 门禁；2289 条，无 Key、禁止真实出网）
+tests/              pytest 用例（CI 门禁；2292 条，无 Key、禁止真实出网）
 extras/             可选附件（桌面窗口 + 项目扫描/分析后端）：不随 `pip install .` 安装，不入主门禁
 case_templates/     可直接喂 --cases-file 的领域用例集
 releases/           三服务套件与历史发布快照（不是本产品）

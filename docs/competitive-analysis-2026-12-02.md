@@ -70,12 +70,13 @@
 - ✅ `check --sarif`：SARIF 2.1.0，零调用，GitHub Code Scanning / PR 注解可直接消费。
 - ✅ README / agent-cli-guide 增加 Code Scanning 工作流；说明 `--json` 与 `--sarif` 互斥、`--cases-file` 暂不支持 SARIF。
 - ✅ 把"为什么不是 promptfoo / prompt-optimizer"写成明确边界，而不是隐藏。
-- 待做：GitHub Action 输出 `$GITHUB_STEP_SUMMARY`（人读摘要 + 跳转），让不用 Code Scanning 的仓库也能在 PR 首页看到命中。
+- ✅ GitHub Action 输出 `$GITHUB_STEP_SUMMARY`（人读摘要 + 计数），不用 Code Scanning 的仓库也能在 PR 首页看到命中。
+- ✅ 官方 pre-commit hook：`.pre-commit-hooks.yaml` + `prompt-master-precommit`，默认扫 `prompts/`，多文件返回最严重退出码。
 
 ### P1（两周内，低成本高杠杆）
 
 - **一条命令接入**：Action 增加 `sarif: true` 输入，自动生成 `prompt-master.sarif` 并暴露路径；文档给 copy-paste 工作流。
-- **pre-commit hook**：仓库内提供 `.pre-commit-hooks.yaml`，`prompt-master check` 作为本地钩子；比 CI 更快。
+- ✅ **pre-commit hook**：`.pre-commit-hooks.yaml` + `prompt-master-precommit`；默认扫 `prompts/**/*.md|txt`，本地先拦，比 CI 更快。
 - **公开 demo**：一个静态页展示 `check` 的真实终端输出（不是再做一个在线优化器）；把"零调用"作为首屏卖点。
 - **英文首屏**：README.en 增加 30 秒 quickstart 与 SARIF 示例，当前英文版仍偏"工程状态"。
 

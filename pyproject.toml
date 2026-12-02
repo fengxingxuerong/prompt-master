@@ -61,6 +61,9 @@ Issues = "https://github.com/fengxingxuerong/prompt-master/issues"
 # Agent 配置只能写 `python /绝对路径/run.py`，换机器即断）。
 # 入口与 run.py 共用同一套启动引导与 main()，见 pm/cli/console.py。
 prompt-master = "pm.cli.console:main"
+# pre-commit 专用：一次收多个文件名，逐个跑 check，返回最严重退出码。
+# 不并进 prompt-master 主入口，避免子命令清单/帮助文本与 pre-commit 语义纠缠。
+prompt-master-precommit = "pm.cli.precommit:main"
 
 [project.optional-dependencies]
 # 使用 Anthropic 作为 Provider 时才需要
