@@ -549,6 +549,23 @@ _EXAMPLE_ENTITY_RE = re.compile(r"([\u4e00-\u9fff]{2,4})\s*=\s*\d")
 _EXAMPLE_UNCERTAIN_RE = re.compile(
     r"无法判断|无法分析|不能判断|无法确定|无数据|数据缺失|无可用数据"
 )
+# 把「示例保真」升级成「每条结论复述所有实体」的全量复述。
+# 真实事故（2026-12-02 run df57570edce9）：交付提示词写了
+# 「所有结论必须复述输入中出现的具体数值、日期、字段名等实体」，评委反过来
+# 逐条点名「未复述华南 98 万/华北 45 万」「未复述 2026/1/3」——全量复述
+# 挤占分析深度，越执行越像流水账。示例只需复述一个关键实体，正文只需引用关键依据。
+_OVERGENERAL_RESTATEMENT_RES = (
+    re.compile(
+        r"(?:所有|每条|每个|全部)(?:的)?(?:结论|输出|回答)[^。；\n]{0,50}"
+        r"(?:复述|引用|提及|包含|列出)[^。；\n]{0,60}"
+        r"(?:所有|全部|逐一|每一个|每个)[^。；\n]{0,10}(?:实体|数值|日期|字段)"
+    ),
+    re.compile(
+        r"(?:所有|每条|每个|全部)(?:的)?(?:结论|输出|回答)[^。；\n]{0,50}"
+        r"(?:复述|引用|提及)[^。；\n]{0,60}"
+        r"(?:具体数值|数值|数据)[^。；\n]{0,10}[、,，][^。；\n]{0,15}(?:日期|字段|实体)"
+    ),
+)
 
 
 def _example_sections(prompt: str) -> list[str]:
@@ -630,6 +647,19 @@ def example_fact_drop(prompt: str) -> list[str]:
         for block in _EXAMPLE_BLOCK_SPLIT_RE.split(section)
         if (reason := _example_drop_reason(block)) is not None
     ]
+
+
+def overgeneralized_restatement(prompt: str) -> str | None:
+    """是否把示例保真升级成「每条结论复述所有实体」的全量复述。
+
+    只匹配「所有/每条结论 + 复述/引用 + 所有实体」或「所有结论 + 复述具体数值、
+    日期/字段」这类列出多个实体类的句式；「每个结论至少引用一个关键数值」不参判。
+    """
+    for pattern in _OVERGENERAL_RESTATEMENT_RES:
+        m = pattern.search(_QUOTED.sub(" ", prompt or ""))
+        if m:
+            return m.group(0)
+    return None
 
 
 def _structural_tags(line: str, pattern: re.Pattern[str]) -> list[str]:
@@ -861,6 +891,21 @@ class QualityReport:
         return "; ".join(i.detail for i in self.issues)
 
 
+def _overgeneralized_restatement_issues(prompt: str) -> list[QualityIssue]:
+    sentence = overgeneralized_restatement(prompt)
+    if not sentence:
+        return []
+    return [
+        QualityIssue(
+            "overgeneralized_restatement",
+            "全量复述过载："
+            f"「{sentence[:90]}」把「示例保真」升级成了「每条结论复述所有实体/数值」。"
+            "这会让目标模型逐项罗列、挤占分析深度，评委会判过度复述/格式臃肿。"
+            "改成：示例输出复述至少一个关键实体/数值；正文结论只引用关键依据，不要求全量复述",
+        )
+    ]
+
+
 def _example_fact_issues(prompt: str) -> list[QualityIssue]:
     dropped_examples = example_fact_drop(prompt)
     if not dropped_examples:
@@ -924,6 +969,7 @@ def check_prompt_quality(prompt: str) -> QualityReport:
             )
         )
 
+    issues.extend(_overgeneralized_restatement_issues(prompt))
     issues.extend(_example_fact_issues(prompt))
 
     delim = delimiter_problems(prompt)
