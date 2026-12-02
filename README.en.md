@@ -2,9 +2,11 @@
 
 **[中文](README.md) · [Releases](https://github.com/fengxingxuerong/prompt-master/releases)**
 
-> Turn a one-line request into a prompt that has been **tested, scored, and falsified once** —
-> and say plainly what is still wrong with it.
-> Output: final prompt + delivery report (Markdown) + optional `SKILL.md` + machine-readable JSON.
+> **Audit first, optimize second; the scoring loop is experimental.** Zero-call checks find
+> deterministic defects before you spend anything. Scoring/iteration runs inside an experimental
+> harness that plainly says whether its ruler can be trusted — it does not dress up an
+> uncalibrated Δ as evidence of quality. Output: final prompt + delivery report (Markdown) +
+> optional `SKILL.md` + machine-readable JSON.
 
 **This is not a prompt polisher.** Ranked by cost, it does exactly three things:
 
@@ -19,6 +21,11 @@ prompt is going to misbehave before you pay for anything.
 | Audit an existing prompt | `run.py check --prompt-file x.md` | Zero calls, zero network. Exit 1 on findings |
 | Block only *newly introduced* defects in CI | `run.py gate` | Zero calls. Compares against git baseline |
 | Run the full loop: generate → cases → execute → judge → revise | `run.py --task "…"` | Costs money. Run `--preflight` first |
+
+> ⚠️ **The scoring loop (`--task` full loop) is experimental.** On 23 owner anchors (2026-12-02),
+> judge/human pass agreement had a negative κ — near random; reports say "Δ untrustworthy" outright.
+> Use it to generate and revise prompts, **not** as evidence that Δ proves an improvement.
+> The stable channel is zero-call `run.py check` / `gate` / `diff`; spot-check the final prompt by hand.
 
 **Pick your entry** — one row is enough, no need to read the rest:
 
@@ -129,7 +136,7 @@ Full experiment log, including the self-audit that found the fabricated anchors:
 
 | Item | Value |
 |---|---|
-| Tests | **2,260 collected**, no API key, no live network |
+| Tests | **2,284 collected**, no API key, no live network |
 | Coverage | gated at floor 92 on `pm/` and floor 93 on `pm/modelhub/*`; measured values drift per round — the only maintained table lives in `docs/operations.md` (this README no longer copies snapshots) |
 | CI | GitHub Actions: Linux matrix (3.11 / 3.12 / 3.13) + a Windows job; ruff + mypy + coverage ratchet |
 | Interfaces | CLI (15 subcommands) · REST · MCP (13 tools) · zero-call local panel · optional Tkinter desktop (`extras/`, project-aware: read-only scan → one analysis call → prompt; free scan without a key) |

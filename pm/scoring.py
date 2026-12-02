@@ -487,6 +487,12 @@ EMPTY_DELIVERABLE_MARKERS: tuple[str, ...] = (
     "无法生成",
     "无法判断趋势",
     "无法进行",
+    # 2026-12-02：纯拒答的常见开头。只加“未检测到/未找到”这类**拒答动词**，
+    # 不加“没有数据”这类可能出现在合规缺失说明里的中性短语。
+    "未检测到",
+    "未找到",
+    "没有找到",
+    "无法提供",
 )
 _EMPTY_MARKERS_NEEDED = 2
 
@@ -503,13 +509,37 @@ _EMPTY_MARKERS_NEEDED = 2
 # 空壳日报（"今日无可用工作记录，请提供后再生成"）照样命中——它本来就没有实质内容。
 _SUBSTANTIVE_MIN_CHARS = 40
 
-# Markdown 表格/分隔线/标题标记：只是版式，不算交付物。
-_SKELETON_CHARS = str.maketrans("", "", "|*-#>`：:·• \t\n\r")
+# Markdown 表格/分隔线/标题标记 + 中文标点：只是版式，不算交付物。
+_SKELETON_CHARS = str.maketrans("", "", "|*-#>`：:·•，。；、！？（）【】「」“”‘’—… \t\n\r")
+
+# 只作为版式的段落标题，不算交付内容。2026-12-02：长空壳靠这些标题把
+# “实质字符”撑过 40 字门槛（`今日无可用工作记录…` + 五个空段），
+# 评委给 8.65 时 `has_empty_deliverable_profile` 却返回 False。
+_SKELETON_HEADERS: tuple[str, ...] = (
+    "工作日报",
+    "日报",
+    "今日完成",
+    "明日计划",
+    "需协调事项",
+    "备注",
+    "数据概览",
+    "趋势结论",
+    "异常点列表",
+    "异常点",
+    "数据完整性说明",
+    "建议",
+    "结论",
+    "总结",
+)
+_BRACKET_HEADER_RE = re.compile(r"【[^】]{0,20}】|\[[^\]]{0,20}\]")
 
 
 def _substantive_length(stripped: str) -> int:
-    """剥掉版式符号后还剩多少实质字符——用来区分"有交付物"与"只有骨架"。"""
-    return len(stripped.translate(_SKELETON_CHARS))
+    """剥掉版式符号与纯标题后还剩多少实质字符——用来区分"有交付物"与"只有骨架"。"""
+    body = _BRACKET_HEADER_RE.sub("", stripped)
+    for header in _SKELETON_HEADERS:
+        body = body.replace(header, "")
+    return len(body.translate(_SKELETON_CHARS))
 
 
 def has_empty_deliverable_profile(text: str) -> bool:
@@ -538,6 +568,11 @@ def has_empty_deliverable_profile(text: str) -> bool:
         if hits:
             return True
         return not any(ch.isalnum() for ch in stripped)
+    # 2026-12-02：单标记的纯拒答（「未检测到销售数据，请提供后重试」）旧版
+    # 因为 hits=1 < 2 直接放行。纯拒答没有骨架、没有对已有信息的处理，
+    # 交付语义上就是空壳；短且实质字符 <20 时按空产出处理。
+    if hits >= 1 and len(stripped) <= 60 and _substantive_length(stripped) < 20:
+        return True
     if hits < _EMPTY_MARKERS_NEEDED:
         return False
     return _substantive_length(stripped) < _SUBSTANTIVE_MIN_CHARS

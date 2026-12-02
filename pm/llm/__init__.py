@@ -177,7 +177,13 @@ from .ledger import (
     _tokens_of as _tokens_of,
 )
 from .ledger import (
+    attach_usage_snapshot as attach_usage_snapshot,
+)
+from .ledger import (
     current_ledger as current_ledger,
+)
+from .ledger import (
+    successful_call_count as successful_call_count,
 )
 from .ledger import (
     usage_scope as usage_scope,

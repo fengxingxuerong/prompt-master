@@ -197,6 +197,19 @@ def clarification_unresolved_reason(state: State) -> str:
     return CLARIFY_REASON_BUDGET_EXHAUSTED
 
 
+def resolve_target_model(target_model: str) -> str:
+    """把占位标签解析成实际 target 配置；显式模型标签保持不变。"""
+    label = str(target_model or "").strip()
+    if label and label.lower() not in {"未指定", "unknown"}:
+        return label
+    from .llm.config import build_config
+
+    try:
+        return build_config("target").model
+    except ValueError:
+        return label or "未指定"
+
+
 def initial_state(
     task: str,
     context: str = "",
@@ -213,7 +226,7 @@ def initial_state(
         "run_id": new_run_id(),
         "task": task,
         "context": context,
-        "target_model": target_model,
+        "target_model": resolve_target_model(target_model),
         "n_test_cases": n_test_cases,
         "max_iterations": max_iterations,
         "auto_clarify": auto_clarify,

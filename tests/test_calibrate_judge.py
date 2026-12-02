@@ -332,6 +332,44 @@ def test_calibrate_skips_failing_samples_but_reports():
     assert "429" in analysis["failed"][0]["error"]
 
 
+def test_calibrate_aborts_after_two_initial_failures(monkeypatch) -> None:
+    """死端点不该按每条 600s 把整批锚点烧完：首条成功前连续失败 2 次就中止。"""
+    calls: list[str] = []
+
+    def fail(role, sample, mode):
+        calls.append(sample["id"])
+        raise RuntimeError("endpoint down")
+
+    monkeypatch.setattr("pm.calibration.evaluate_sample", fail)
+    samples = [{"id": f"s{i}", "human_score": 5.0} for i in range(23)]
+    analysis, errors = cj.calibrate(samples, "evaluator_b")
+    assert analysis == {}
+    assert [sid for sid, _ in errors] == ["s0", "s1"]
+    assert calls == ["s0", "s1"], "熔断后仍在继续打端点"
+
+
+def test_calibrate_does_not_abort_after_a_success(monkeypatch) -> None:
+    """已经拿到成功样本后，后续个别失败必须照旧记录，不能整轮中止。"""
+    calls: list[str] = []
+
+    def flaky(role, sample, mode):
+        calls.append(sample["id"])
+        if sample["id"] == "bad":
+            raise RuntimeError("one-off")
+        return _ev_with_score(8.0)
+
+    monkeypatch.setattr("pm.calibration.evaluate_sample", flaky)
+    samples = [
+        {"id": "ok1", "human_score": 8.0},
+        {"id": "bad", "human_score": 8.0},
+        {"id": "ok2", "human_score": 8.0},
+    ]
+    analysis, errors = cj.calibrate(samples, "evaluator")
+    assert [sid for sid, _ in errors] == ["bad"]
+    assert analysis["n"] == 2
+    assert calls == ["ok1", "bad", "ok2"], "成功样本之后不应熔断"
+
+
 def test_render_report_names_the_dropped_anchors():
     """报告里要写清被排除的是谁、为什么，而不是一句"排除评估失败的锚点"。"""
     a = cj.analyze([{"id": "s1", "human_score": 8}, {"id": "s2", "human_score": 7}], [9.0, 8.0])

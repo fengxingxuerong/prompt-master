@@ -131,6 +131,29 @@ def _human_source_note(cal: dict[str, Any]) -> str:
     return f"（其中 {ai_n} 条的人工分是 AI 按所有者判例代判、与评委 B 同族{strict}）"
 
 
+def _current_calibration() -> dict[str, Any] | None:
+    """当前评委模型×评分协议在账本里的聚合读数；读不到/口径对不上返回 None。
+
+    抽出来是因为它现在有两个读者：校准披露行（绝对分能按面值读吗）与
+    Δ 方向闸（分数变化能不能当改进证据）。两处必须读**同一把尺子**，
+    各写一份 `build_config` 早晚会漂。
+    """
+    from . import llm as _llm
+    from .calibration import latest_pooled
+    from .prompts import checklist_rubric_stamp, rubric_stamp
+    from .scoring import scoring_mode
+
+    try:
+        current_model = _llm.build_config("evaluator").model
+        current_rubric = (
+            checklist_rubric_stamp() if scoring_mode() == "checklist" else rubric_stamp()
+        )
+    except Exception:  # noqa: BLE001 - 与 _judge_health 同款：配置读取失败不影响主流程
+        current_model = None
+        current_rubric = None
+    return latest_pooled(model=current_model, rubric=current_rubric)
+
+
 def _calibration_disclosure(agg: ReportState) -> str | None:
     """校准披露行：把账本里量得的评委系统性偏差折进报告的读数语境。
 
@@ -147,21 +170,9 @@ def _calibration_disclosure(agg: ReportState) -> str | None:
     自带 model 字段）——换型后旧模型的 +3.09 不再混进新仪表的披露行。模型
     解析失败时退回不过滤（旧行为）：披露行有比没有好，配置错误另有体检管。
     """
-    from . import llm as _llm
-    from .calibration import BIAS_ALERT, latest_pooled
-    from .prompts import checklist_rubric_stamp, rubric_stamp
-    from .scoring import scoring_mode
+    from .calibration import BIAS_ALERT
 
-    try:
-        current_model = _llm.build_config("evaluator").model
-        current_rubric = (
-            checklist_rubric_stamp() if scoring_mode() == "checklist" else rubric_stamp()
-        )
-    except Exception:  # noqa: BLE001 - 与 _judge_health 同款：配置读取失败不影响主流程
-        current_model = None
-        current_rubric = None
-
-    cal = latest_pooled(model=current_model, rubric=current_rubric)
+    cal = _current_calibration()
     if not cal:
         return None
     bias = cal.get("bias")
@@ -192,6 +203,138 @@ def _calibration_disclosure(agg: ReportState) -> str | None:
         f"- ⚠️ 评委校准披露：{src}聚合平均偏差 **{bias:+.2f}**{ci_note}——评委系统性{direction}"
         f"已实测坐实{fold}。{PASS_THRESHOLD} 达标判定在裸读数下不可采信{kappa_note}，"
         "达标结论建议人工抽查复核（量具刻画见 docs/evaluation.md §十五）"
+    )
+
+
+def _calibration_history_exists() -> bool:
+    """账本文件在不在——只用来区分"从没校准过"与"校准过、但当前口径没有记录"。"""
+    from .cli.support import log_dir
+
+    try:
+        return (log_dir() / "judge_calibration_history.json").is_file()
+    except Exception:  # noqa: BLE001 - 路径解析失败按"没有账本"处理，不挡报告
+        return False
+
+
+def _uncalibrated_second_judge(state: ReportState) -> str | None:
+    """双评委轮里 B 席没有可聚合账本时，在结论区点名——A 的偏差不能外推到 B。
+
+    2026-12-02 实测：`panel_size=2` 的报告只披露 evaluator 的校准，B 席
+    （bailu）一个记录都没有；读者会把"A 的 bias 已知"当成"双评委都量过"。
+    没有 B 账本时，双评委分差阈值、仲裁触发率与 B 的偏差都仍是未测量状态。
+    """
+    health = state.get("judge_health") or {}
+    voting = health.get("voting_models")
+    if not isinstance(voting, dict) or not voting:
+        models = health.get("models")
+        voting = (
+            {k: v for k, v in models.items() if k != "arbiter"} if isinstance(models, dict) else {}
+        )
+    if len(voting) < 2:
+        return None
+    spec = voting.get("evaluator_b")
+    if not spec:
+        return None
+    model = str(spec).rsplit("@", 1)[0]
+    try:
+        from .calibration import latest_pooled
+        from .prompts import checklist_rubric_stamp, rubric_stamp
+        from .scoring import scoring_mode
+
+        rubric = checklist_rubric_stamp() if scoring_mode() == "checklist" else rubric_stamp()
+        calibration = latest_pooled(judge="evaluator_b", model=model, rubric=rubric)
+    except Exception:  # noqa: BLE001 - 配置/账本读失败按"无账本"披露，不影响主流程
+        calibration = None
+    if calibration:
+        return None
+    return (
+        f"- ⚠️ **B 席没有校准账本**：`{model}` 没有可聚合的 evaluator_b 记录；"
+        "A 席的偏差不能外推到 B，双评委分差阈值与仲裁触发率也仍未被量过。"
+        "先用 `run.py calibrate --judge evaluator_b` 补一轮。"
+    )
+
+
+# Δ 方向闸的 κ 下限：κ<0.2 在 Landis & Koch 口径里是"slight"——评委与人工
+# 对"过不过线"的一致性接近瞎猜。此时 Δ 的符号仍可能被平均掉，不能当改进证据。
+DELTA_KAPPA_FLOOR = 0.2
+
+
+def _delta_trust(delta: float | None) -> dict[str, Any] | None:
+    """Δ 方向闸的结构化判据：报告与 `--json` 共用同一份结论。
+
+    返回 None = 不警告（没有基线/Δ 太小/账本都没有/校准合格）；否则返回
+    `{level, reason, delta, kappa, n, n_human_pass, detail}`，`level` 只两种：
+    - `uncalibrated`：账本在，但当前模型×协议没有可聚合记录；
+    - `untrusted`：有校准，但 κ<0.2、判定两侧样本不足或 κ 不可估。
+
+    只披露、不改判：Δ 的数字、判定行与 ci_lower 全部照旧。与
+    `_calibration_disclosure` 的分工是：披露行回答"7.8 分是不是接近满分"，
+    本判据回答"+0.7 是不是真的变好了"。
+    """
+    if not isinstance(delta, (int, float)) or abs(float(delta)) < 0.05:
+        return None
+    cal = _current_calibration()
+    if not cal:
+        if not _calibration_history_exists():
+            return None
+        return {
+            "level": "uncalibrated",
+            "reason": "current_model_uncalibrated",
+            "delta": round(float(delta), 2),
+            "kappa": None,
+            "n": None,
+            "n_human_pass": None,
+            "detail": "当前评委模型×评分协议在账本里没有可聚合的校准记录",
+        }
+    dec = cal.get("decision") or {}
+    kappa = dec.get("kappa")
+    n = dec.get("n") or cal.get("n_pairs") or cal.get("n_anchors")
+    n_pass = dec.get("n_human_pass")
+    usable = dec.get("usable")
+    estimable = (cal.get("discrimination") or {}).get("estimable")
+    if isinstance(kappa, (int, float)) and kappa >= DELTA_KAPPA_FLOOR and usable is not False:
+        return None
+    base: dict[str, Any] = {
+        "level": "untrusted",
+        "delta": round(float(delta), 2),
+        "kappa": kappa if isinstance(kappa, (int, float)) else None,
+        "n": n if isinstance(n, int) else None,
+        "n_human_pass": n_pass if isinstance(n_pass, int) else None,
+    }
+    if usable is False and isinstance(n, int) and isinstance(n_pass, int):
+        base.update(
+            reason="decision_sides_too_thin",
+            detail=f"人工判达标的样本只有 {n_pass}/{n} 条，判定两侧样本不足、κ 的点值不能当结论",
+        )
+    elif isinstance(kappa, (int, float)):
+        detail = f"达标一致性 κ={kappa}（<{DELTA_KAPPA_FLOOR}，接近随机）"
+        if estimable is False:
+            detail += "，且 κ 的 95% CI 过宽（可估性不足）"
+        base.update(reason="kappa_below_floor", detail=detail)
+    elif estimable is False:
+        base.update(
+            reason="kappa_unestimable",
+            detail="校准样本的 κ 可估性不足（置信区间过宽或格子样本不足）",
+        )
+    else:
+        return None
+    return base
+
+
+def _delta_trust_caveat(delta: float | None) -> str | None:
+    """把 `_delta_trust` 的结构化判据渲染成结论区的一行警告。"""
+    trust = _delta_trust(delta)
+    if not trust:
+        return None
+    if trust["level"] == "uncalibrated":
+        return (
+            f"- ⚠️ **Δ 方向无校准支撑**：{trust['detail']}；本轮 Δ {float(trust['delta']):+.2f} "
+            "只是裸读数，不能读作质量变化证据。先跑 `python run.py calibrate` 把当前尺子量出来"
+            "（口径见 docs/evaluation.md §十五）。"
+        )
+    return (
+        f"- ⚠️ **Δ 方向不可采信**：{trust['detail']}；本轮 Δ {float(trust['delta']):+.2f} 只说明"
+        "同一把尺子下的分数变化，不能读作质量变化证据（量具口径见 docs/evaluation.md §十五）。"
     )
 
 
@@ -269,3 +412,8 @@ def _delta_avg(state: ReportState) -> float | None:
     return round(
         float(agg.get("avg_score", 0.0) or 0.0) - float(base.get("avg_score", 0.0) or 0.0), 2
     )
+
+
+def delta_trust_for_state(state: ReportState) -> dict[str, Any] | None:
+    """`--json` 出口用的 Δ 方向判据：与报告结论区读同一份状态、同一把尺子。"""
+    return _delta_trust(_delta_avg(state))

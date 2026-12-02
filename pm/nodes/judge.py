@@ -140,6 +140,10 @@ def _judge_health(judges: list[str]) -> dict[str, Any]:
     # 全员缺席时把 0 当成期望值，判不出降级（§三十·十一·二 实测）。
     return {
         "models": specs,
+        # 只含真正投票的评委（不含 arbiter）。报告"评委模型"行必须读这个：
+        # PM_JUDGES=1 时若照 models 全量渲染，会把一个从未参与评分的仲裁模型
+        # 列成"评委"，读者会以为那是双评委共识（2026-12-02 真跑 e2e 实测）。
+        "voting_models": voting,
         "homogeneous": same_judges,
         "note": note,
         "panel_size": len(judges),
@@ -802,6 +806,19 @@ def injection_gate_patch(state: Any, gate: dict[str, Any] | None) -> tuple[dict[
     return patch, blocked
 
 
+def _successful_calls_used(state: Any, n_llm_calls: int) -> int:
+    """成功调用预算按真实成功 HTTP 次数计，包含降级重试。"""
+    base = int(state.get("llm_calls", 0) or 0) + int(n_llm_calls or 0)
+    try:
+        ledger = llm.current_ledger()
+        snap = ledger.snapshot() if ledger is not None else None
+    except Exception:  # noqa: BLE001 - 记账不可用不该让预算闸炸主流程
+        return base
+    if not snap:
+        return base
+    return max(base, llm.successful_call_count(snap))
+
+
 def _requests_used(state: Any, n_llm_calls: int) -> int:
     """当前任务**真实打到端点**的请求数（成功 + 失败）。
 
@@ -1313,7 +1330,7 @@ def evaluate_node(state: State) -> dict[str, Any]:
         n_samples = max(1, len(runs) // n_cases)
         per_iter_est = 1 + n_cases * n_samples * len(judges)
         budget_hit = _budget_stop(
-            calls_used=int(state.get("llm_calls", 0) or 0) + n_llm_calls,
+            calls_used=_successful_calls_used(state, n_llm_calls),
             requests_used=_requests_used(state, n_llm_calls),
             per_iter_est=per_iter_est,
         )

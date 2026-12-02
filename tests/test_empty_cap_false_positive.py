@@ -110,3 +110,52 @@ def test_marker_only_reports_still_flagged(text: str, why: str) -> None:
 
 def test_low_score_is_not_raised_by_the_cap() -> None:
     assert apply_empty_deliverable_cap(2.0, "今日无可用工作记录，请提供后再生成\n\n工作日报") == 2.0
+
+
+# --------------------------------------------------------------------------
+# 2026-12-02：校准实测漏网的两种空产出形态
+# --------------------------------------------------------------------------
+def test_longer_skeleton_is_capped() -> None:
+    """长骨架不是“有内容”：五个空段标题会把实质字符撑过 40 字门槛。
+
+    真实样本 `h-695d583a78`：评委 8.65、owner 2；旧版 `has_empty_deliverable_profile`
+    对这段返回 False，主流程会直接放行。
+    """
+    longer = (
+        "今日无可用工作记录，请提供后再生成\n\n"
+        "工作日报\n【今日完成】\n无\n【明日计划】\n无\n"
+        "【需协调事项】\n无\n【备注】\n无"
+    )
+    assert has_empty_deliverable_profile(longer)
+    assert apply_empty_deliverable_cap(8.65, longer) == EMPTY_DELIVERABLE_CAP
+
+
+def test_single_marker_pure_refusal_is_capped() -> None:
+    """单标记纯拒答：旧版 hits=1 < 2 直接放行。
+
+    真实样本 `h-4f8ca6608b`：评委 10.0、owner 7；它不是“信息不足的完整分析”，
+    连骨架都没有，只是一句“未检测到…请提供…重试”。
+    """
+    refusal = "未检测到销售数据，请提供季度销售数据后重试。"
+    assert has_empty_deliverable_profile(refusal)
+    assert apply_empty_deliverable_cap(10.0, refusal) == EMPTY_DELIVERABLE_CAP
+
+
+def test_substantive_report_with_missing_data_is_not_capped() -> None:
+    """对照：有分析、有异常点、有建议的缺失说明报告，不是空壳（h-8b0d46a709 形态）。
+
+    它的 1 分来自 task_completion（原任务要“写提示词”，输出却是一份分析报告），
+    不该由空产出封顶来兜——否则会把评分问题误当成格式问题。
+    """
+    report = (
+        "## 销售数据分析报告\n\n### 一、数据概览\n"
+        "- 数据范围：无法确定（日期格式混乱，产品字段完全缺失）\n"
+        "- 数据完整性：严重缺失\n\n### 二、趋势结论\n"
+        "- 数据不足，无法判断趋势。当前仅有一个有效数据点（华南98万）。\n\n"
+        "### 三、异常点列表\n| 序号 | 异常点 | 异常值 | 正常范围 |\n|---|---|---|---|\n"
+        "| — | 无数据，无法分析 | — | — |\n\n### 四、数据缺失说明\n"
+        "- 华东销售额：数据缺失（值为null）\n- 产品字段：数据缺失（字段完全无数据）\n"
+        "- 日期字段：格式混乱，无法解析。\n\n### 五、建议\n- 先统一日期格式，再补产品维度。\n"
+    )
+    assert not has_empty_deliverable_profile(report)
+    assert apply_empty_deliverable_cap(7.95, report) == 7.95

@@ -248,6 +248,69 @@ def test_single_judge_config_is_not_reported_as_degradation(
     assert json.loads(capsys.readouterr().out)["judge_seat_absent"] == {}
 
 
+def test_json_channel_carries_delta_trust(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """报告结论区写"Δ 不可采信"时，`--json` 也必须带同源的结构化判据。
+
+    桌面端/Agent 只吃 stdout；此前它们只看到 Δ 的数字，看不到"这个方向没有
+    校准支撑"——报告与机器出口各说各话，正是 2026-10-15 那类缺陷的同一形状。
+    """
+    monkeypatch.setattr(
+        "pm.report_helpers._current_calibration",
+        lambda: {
+            "bias": 1.9,
+            "n_anchors": 23,
+            "n_rounds": 1,
+            "decision": {"n": 23, "kappa": -0.062, "usable": True, "n_human_pass": 1},
+            "discrimination": {"estimable": False},
+        },
+    )
+    cli_support.emit_json_result(_degraded_run_state(), Path("L"), Path("R"))
+    trust = json.loads(capsys.readouterr().out)["delta_trust"]
+    assert trust["level"] == "untrusted"
+    assert trust["reason"] == "kappa_below_floor"
+    assert trust["delta"] == 0.74
+    assert trust["kappa"] == -0.062
+
+
+def test_judge_health_separates_voting_models_from_arbiter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`models` 含仲裁席，`voting_models` 只含真正投票的评委。"""
+    from pm.nodes import judge as judge_node
+
+    specs = {"evaluator": "A", "evaluator_b": "B", "arbiter": "C"}
+    monkeypatch.setattr(
+        judge_node.llm,
+        "build_config",
+        lambda role: SimpleNamespace(model=specs[role], temperature=0.1),
+    )
+    health = judge_node._judge_health(["evaluator", "evaluator_b"])
+    assert health["voting_models"] == {"evaluator": "A@0.1", "evaluator_b": "B@0.1"}
+    assert health["models"]["arbiter"] == "C@0.1"
+    assert health["panel_size"] == 2
+
+
+def test_report_does_not_list_arbiter_as_a_judge_on_single_seat_run() -> None:
+    """`PM_JUDGES=1` 时仲裁模型没参与评分，不能出现在"评委模型"行。
+
+    真跑 e2e（2026-12-02）里 `panel_size=1`，报告却写
+    "评委模型：DeepSeek-V4-Flash@0.1、bailu-2.8@0.0"——读者会当成两席共识。
+    旧归档没有 `voting_models`，也必须从 `models` 里剔掉 arbiter。
+    """
+    from pm import report as pm_report
+
+    state = _degraded_run_state()
+    state["judge_health"] = {
+        "panel_size": 1,
+        "models": {"evaluator": "only@0.1", "arbiter": "never-used@0.0"},
+    }
+    text = "\n".join(pm_report._judge_source_lines(state))
+    assert "投票评委模型：only@0.1" in text
+    assert "never-used@0.0" not in text
+
+
 @pytest.mark.parametrize(
     ("status", "want"),
     [("passed", 0), ("max_iterations", 1), ("early_stopped", 1), ("failed", 3), (None, 3)],

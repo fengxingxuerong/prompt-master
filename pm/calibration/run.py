@@ -63,9 +63,18 @@ def _evaluate_checklist(role: str, sample: dict[str, Any], base_user: str) -> Ev
 # 校准主流程（与 CLI 分离，便于测试注入假评委）
 # --------------------------------------------------------------------------
 def calibrate(
-    samples: list[dict[str, Any]], role: str, mode: str = "impression"
+    samples: list[dict[str, Any]],
+    role: str,
+    mode: str = "impression",
+    max_initial_failures: int = 2,
 ) -> tuple[dict[str, Any], list[tuple[str, str]]]:
-    """逐条评估并聚合。返回 (分析结果, 失败锚点列表)。"""
+    """逐条评估并聚合。返回 (分析结果, 失败锚点列表)。
+
+    `max_initial_failures`：**首条成功之前**连续失败到这个数就中止，避免死端点
+    按每条 600s 把 23 条锚点烧成几小时（2026-12-02 实测 B 席代理端点：
+    2 条锚点就 599s 超时）。一旦已有成功样本，后面的个别失败照旧记录、不中止——
+    校准的部分结果仍有价值。
+    """
     # 延迟从**包命名空间**取（而不是本模块里的 `evaluate_sample`）：本仓的测试与排障
     # 一律补 `pm.calibration.evaluate_sample`，拆包后模块内的直接引用会让补丁静默失效
     # —— 测试变绿、改的却是另一份函数。原单文件时代两者是同一个命名空间，没有这个坑。
@@ -74,6 +83,7 @@ def calibrate(
     ok_samples: list[dict[str, Any]] = []
     ok_scores: list[float] = []
     errors: list[tuple[str, str]] = []
+    initial_failures = 0
     for s in samples:
         sid = str(s.get("id") or "?")
         try:
@@ -82,6 +92,11 @@ def calibrate(
             ok_scores.append(ev.weighted_score)
         except Exception as e:  # noqa: BLE001 - 单锚点失败不中断校准
             errors.append((sid, f"{type(e).__name__}: {e}"))
+            if not ok_samples:
+                initial_failures += 1
+                if max_initial_failures > 0 and initial_failures >= max_initial_failures:
+                    break
+            continue
     if not ok_samples:
         return {}, errors
     analysis = analyze(ok_samples, ok_scores)

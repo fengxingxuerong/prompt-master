@@ -21,6 +21,18 @@ from pm.schemas import (
 from pm.state import initial_state
 
 
+def test_initial_state_resolves_placeholder_to_configured_target(monkeypatch):
+    monkeypatch.setenv("PM_TARGET_MODEL", "configured-target")
+    state = initial_state(task="分析销售数据", target_model="未指定")
+    assert state["target_model"] == "configured-target"
+
+
+def test_initial_state_preserves_explicit_target_label(monkeypatch):
+    monkeypatch.setenv("PM_TARGET_MODEL", "configured-target")
+    state = initial_state(task="分析销售数据", target_model="explicit-target")
+    assert state["target_model"] == "explicit-target"
+
+
 # --------------------------------------------------------------------------
 # 1. 评分：加权公式必须由代码算，且与维度分一致
 # --------------------------------------------------------------------------

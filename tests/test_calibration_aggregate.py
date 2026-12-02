@@ -224,7 +224,7 @@ def test_cli_aggregate_json_error_path_is_single_json_object(
     rc = _calibrate_command(["--aggregate", "--json"])
     assert rc == 2
     out = json.loads(capsys.readouterr().out)
-    assert "error" in out and "可聚合" in out["error"]
+    assert "error" in out and "任何记录" in out["error"]
 
 
 def test_cli_full_flow_appends_aggregate_after_saving(

@@ -24,9 +24,12 @@ def test_structure_checklist_names_the_example_block():
     assert "角色 / 背景 / 任务 / 约束 / 输出格式 / 示例" in REVISER_SYSTEM
 
 
-def test_deleting_the_example_block_is_explicitly_forbidden():
+def test_structure_assets_and_placeholders_are_preserved():
+    assert "角色 / 背景 / 任务 / 约束 / 输出格式 / 示例" in REVISER_SYSTEM
     assert "不得删除整段" in REVISER_SYSTEM
     assert "原样保留" in REVISER_SYSTEM
+    assert "占位符、枚举选项、字段名必须原样保留" in REVISER_SYSTEM
+    assert "不得把 `[A/B/C]` 这类枚举占位符替换成其中一个选项" in REVISER_SYSTEM
 
 
 def test_shrink_has_a_floor_not_only_a_ceiling():

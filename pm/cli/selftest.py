@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+from unittest.mock import patch
+
 from pm.graph import build_app
 from pm.state import initial_state
 
@@ -106,7 +109,10 @@ def selftest() -> int:
     print("\n" + "=" * 60)
     print("场景三：双评委分歧 —— 验证仲裁路径与如实交付")
     print("=" * 60)
-    with testing.fake_backend(scenario="dispute"):
+    # 这条场景验的是仲裁拓扑，不能取决于用户当天的 PM_JUDGES：
+    # 2026-12-02 把日常配置收口为单评委后，selftest 因"没有仲裁"直接红。
+    # 自检内部强制双评委，单评委配置仍是合法运行配置。
+    with testing.fake_backend(scenario="dispute"), patch.dict(os.environ, {"PM_JUDGES": "2"}):
         app3 = build_app()
         init3 = initial_state(
             task="分析销售数据",

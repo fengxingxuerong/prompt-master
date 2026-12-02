@@ -4,19 +4,30 @@
 429 退避、超时重试、通道降级都会让真实请求跑到成功数的数倍 —— 预算"还剩很多"的同时
 账单已经翻倍。
 
-修法刻意**不动**老开关的语义：`llm_calls` 是报告头那个被多处引用的数，
-改它的计量会让历史读数与历史预算配置一起失去可比性。新增
-`PM_MAX_LLM_REQUESTS`（成功 + 失败 = 真实请求），两个都设时取更严格的那个。
+修法保持两个单位分开：`PM_MAX_LLM_CALLS` 数真实成功的 HTTP 调用（含降级重试），
+`PM_MAX_LLM_REQUESTS` 数成功 + 失败。两者都设时取更严格的那个。
 """
 
 from __future__ import annotations
 
 import pytest
 from pm.llm import usage_scope
-from pm.nodes.judge import _budget_stop, _requests_used
+from pm.nodes.judge import _budget_stop, _requests_used, _successful_calls_used
 
 
 # ------------------------------------------------------------- 请求数的口径
+def test_successful_calls_include_structured_fallback_retries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """结构化通道降级会多发一次成功 HTTP 请求，预算和报告都必须计入。"""
+    monkeypatch.delenv("PM_MAX_LLM_CALLS", raising=False)
+    with usage_scope() as led:
+        led.add("evaluator", 100, 20, 100)
+        led.add("evaluator", 100, 20, 100)
+        led.add_retry_request("evaluator", 1)
+        assert _successful_calls_used({"llm_calls": 1}, 0) == 2
+
+
 def test_requests_count_success_plus_failures(monkeypatch: pytest.MonkeyPatch) -> None:
     """请求数 = 成功 + 失败；`retry_requests` 不参与（失败已计在 failed_calls 里，相加会重复）。"""
     monkeypatch.delenv("PM_MAX_LLM_CALLS", raising=False)

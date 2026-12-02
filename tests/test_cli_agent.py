@@ -1531,7 +1531,35 @@ def test_aggregate_no_usable_records_reports_error_text(
     monkeypatch.setenv("PM_LOG_DIR", str(tmp_path))
     (tmp_path / "judge_calibration_history.json").write_text("[]", encoding="utf-8")
     assert cli_calibrate._calibrate_command(["--aggregate"]) == cli_support.EXIT_CONFIG
-    assert "可聚合" in capsys.readouterr().err
+    assert "任何记录" in capsys.readouterr().err
+
+
+def test_aggregate_names_available_models_when_current_model_is_not_calibrated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """换评委后 `--aggregate` 空结果的真实原因：当前模型把别的模型的卷子过滤掉了。
+
+    旧文案一律说"旧记录没有逐锚点明细"，把排障指向账本格式；实测 2026-12-02
+    入账一轮 DeepSeek-V4-Flash 后，当前配置 step-5-preview 跑聚合就是这种形态。
+    """
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("PM_LOG_DIR", str(tmp_path))
+    rec = {
+        "judge": "evaluator",
+        "mode": "impression",
+        "model": "calibrated-model",
+        "items": [{"id": "a", "human": 8.0, "judge": 9.0}],
+    }
+    (tmp_path / "judge_calibration_history.json").write_text(
+        json.dumps([rec], ensure_ascii=False), encoding="utf-8"
+    )
+    monkeypatch.setattr("pm.llm.build_config", lambda role: SimpleNamespace(model="current-model"))
+    assert cli_calibrate._calibrate_command(["--aggregate"]) == cli_support.EXIT_CONFIG
+    err = capsys.readouterr().err
+    assert "calibrated-model" in err, "必须点名账本里可用的模型，而不是只说没有明细"
+    assert "current-model" in err
+    assert "旧记录只有轮级聚合数" not in err
 
 
 def test_aggregate_renders_text_when_records_exist(
@@ -1724,6 +1752,58 @@ def test_aggregate_renders_text_with_real_ledger_shape(
     cap = capsys.readouterr()
     assert rc == 0, f"可聚合账本却返回了 {rc}：{cap.err[-300:]}"
     assert cap.out.strip(), "聚合成功却没有任何输出"
+
+
+def test_aggregate_model_flag_selects_a_historical_ruler(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """换评委后看旧尺读数，`--model` 必须能直接指定，不用改 `.env` 再改回来。"""
+    monkeypatch.setenv("PM_LOG_DIR", str(tmp_path))
+    from pm.prompts import rubric_stamp
+
+    rec = {
+        "ts": "2026-10-01 10:00:00",
+        "judge": "evaluator",
+        "mode": "impression",
+        "n": 2,
+        "model": "old-ruler",
+        "rubric": rubric_stamp(),
+        "items": [
+            {"id": "a1", "human": 5.0, "judge": 8.0},
+            {"id": "a2", "human": 6.0, "judge": 9.0},
+        ],
+    }
+    (tmp_path / "judge_calibration_history.json").write_text(
+        json.dumps([rec], ensure_ascii=False), encoding="utf-8"
+    )
+    rc = cli_calibrate._calibrate_command(["--aggregate", "--model", "old-ruler", "--json"])
+    assert rc == 0, capsys.readouterr().err[-300:]
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["aggregate"]["pooled"]["n_pairs"] == 2
+
+
+def test_aggregate_distinguishes_no_records_from_no_details(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """账本里没有 evaluator_b 的任何记录，不能再说成"旧记录没有明细"。"""
+    monkeypatch.setenv("PM_LOG_DIR", str(tmp_path))
+    rec = {
+        "ts": "2026-10-01 10:00:00",
+        "judge": "evaluator",
+        "mode": "impression",
+        "n": 1,
+        "items": [{"id": "a1", "human": 5.0, "judge": 8.0}],
+    }
+    (tmp_path / "judge_calibration_history.json").write_text(
+        json.dumps([rec], ensure_ascii=False), encoding="utf-8"
+    )
+    rc = cli_calibrate._calibrate_command(
+        ["--aggregate", "--judge", "evaluator_b", "--model", "b", "--json"]
+    )
+    assert rc == 2
+    err = json.loads(capsys.readouterr().out)["error"]
+    assert "任何记录" in err
+    assert "旧记录只有轮级聚合数" not in err
 
 
 def test_calibrate_degrades_on_corrupt_ledger(

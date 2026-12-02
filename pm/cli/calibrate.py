@@ -288,6 +288,13 @@ def _build_calibrate_parser() -> argparse.ArgumentParser:
         help="不跑校准：只把账本里同 judge+协议的最近几轮合并成带 CI 的跨轮读数"
         "（纯账本重算，零调用不花钱；口径见 docs/evaluation.md §十四）",
     )
+    ap.add_argument(
+        "--model",
+        default=None,
+        metavar="MODEL",
+        help="配合 --aggregate：指定要刻画的评委模型（默认取当前配置解析到的模型）；"
+        "换评委后看旧尺读数时不必改 .env",
+    )
     return ap
 
 
@@ -299,6 +306,48 @@ def _table_only(op: Any, samples_path: Path, target: Path, label: str) -> int:
     except (OSError, ValueError, json.JSONDecodeError) as e:
         print(f"{label}：{e}", file=sys.stderr)
         return EXIT_CONFIG
+
+
+def _ledger_coverage(
+    ledger: list[dict[str, Any]], judge: str, mode: str
+) -> dict[str, tuple[int, int]]:
+    """账本里同 judge×mode、带逐锚点明细的轮次按模型汇总：{model: (轮数, 配对数)}。
+
+    只给 `--aggregate` 的空结果排障用：它要回答"是根本没考卷，还是当前模型
+    把别的模型的卷子过滤掉了"。后者在换评委后极常见，旧文案却一律说
+    "旧记录没有明细"，把人指到错误方向。
+    """
+    coverage: dict[str, tuple[int, int]] = {}
+    for rec in ledger:
+        if not isinstance(rec, dict) or rec.get("judge") != judge:
+            continue
+        if str(rec.get("mode") or "impression") != mode:
+            continue
+        items = rec.get("items")
+        if not isinstance(items, list) or not items:
+            continue
+        model = str(rec.get("model") or "未记录模型")
+        rounds, pairs = coverage.get(model, (0, 0))
+        coverage[model] = (rounds + 1, pairs + len(items))
+    return coverage
+
+
+def _ledger_presence(ledger: list[dict[str, Any]], judge: str, mode: str) -> dict[str, int]:
+    """同 judge×mode 的轮数按模型汇总——**不要求带 items**。
+
+    只用来区分"这条口径从没跑过"与"跑过、但旧记录没有逐锚点明细"。
+    两者都让聚合返回 None，但修法完全不同：前者要去跑 calibrate，后者只能重跑
+    带明细的校准。旧文案把前者也说成后者，2026-12-02 实测把 B 席缺口指错方向。
+    """
+    presence: dict[str, int] = {}
+    for rec in ledger:
+        if not isinstance(rec, dict) or rec.get("judge") != judge:
+            continue
+        if str(rec.get("mode") or "impression") != mode:
+            continue
+        model = str(rec.get("model") or "未记录模型")
+        presence[model] = presence.get(model, 0) + 1
+    return presence
 
 
 def _calibrate_aggregate(ns: argparse.Namespace) -> int:
@@ -317,12 +366,15 @@ def _calibrate_aggregate(ns: argparse.Namespace) -> int:
     # --aggregate 的语义是"刻画当前仪表"（零调用纯账本重算）：按当前实际解析到的
     # 评委模型过滤（2026-10-04 换型纪元），换型后旧尺轮次不再混进读数。模型解析
     # 失败退回不过滤（旧行为）——聚合缺席比报错好，配置问题另有 preflight 管。
-    try:
-        from ..llm import build_config
+    # `--model` 显式指定时优先用它：换评委后想核对旧尺，不该被迫改 .env 再改回来。
+    current_model: str | None = ns.model or None
+    if not current_model:
+        try:
+            from ..llm import build_config
 
-        current_model: str | None = build_config(ns.judge).model
-    except Exception:  # noqa: BLE001 - 与 _judge_health 同款
-        current_model = None
+            current_model = build_config(ns.judge).model
+        except Exception:  # noqa: BLE001 - 与 _judge_health 同款
+            current_model = None
     try:
         from ..prompts import checklist_rubric_stamp, rubric_stamp
 
@@ -335,11 +387,36 @@ def _calibrate_aggregate(ns: argparse.Namespace) -> int:
         ledger, mode=eff_mode, judge=ns.judge, model=current_model, rubric=current_rubric
     )
     if agg is None:
-        _calib_error(
-            ns,
-            f"账本里没有 {ns.judge} × {eff_mode} 口径、带逐锚点明细的记录可聚合"
-            "（旧记录只有轮级聚合数，重算不出逐锚点分布）。",
-        )
+        coverage = _ledger_coverage(ledger, ns.judge, eff_mode)
+        if coverage:
+            available = "；".join(
+                f"{model}（{rounds} 轮 / {pairs} 条明细）"
+                for model, (rounds, pairs) in sorted(coverage.items())
+            )
+            _calib_error(
+                ns,
+                f"账本里没有 {ns.judge} × {eff_mode} 口径、当前评委模型"
+                f"（{current_model or '未解析'}）的可聚合记录；账本里有：{available}。"
+                "换回已校准的模型，或用 `--model <账本里的模型>` 指定，"
+                "或先给当前模型跑一次 calibrate。",
+            )
+        else:
+            presence = _ledger_presence(ledger, ns.judge, eff_mode)
+            if presence:
+                available = "；".join(
+                    f"{model}（{rounds} 轮）" for model, rounds in sorted(presence.items())
+                )
+                _calib_error(
+                    ns,
+                    f"账本里有 {ns.judge} × {eff_mode} 口径的记录（{available}），"
+                    "但都没有逐锚点明细，重算不出分布；请重跑一轮带明细的 calibrate。",
+                )
+            else:
+                _calib_error(
+                    ns,
+                    f"账本里没有 {ns.judge} × {eff_mode} 口径的任何记录"
+                    f"（先跑 run.py calibrate --judge {ns.judge}）。",
+                )
         return EXIT_CONFIG
     if ns.json:
         print(json.dumps({"aggregate": agg}, ensure_ascii=False, indent=2))

@@ -71,7 +71,10 @@ def test_the_cap_affected_arms_predate_the_fix() -> None:
             f"{rid}（{mtime}）已不早于封顶修复（{CAP_FIX}），"
             "它在当前代码下重跑应该会与归档一致——请重判这条是否还该列在 CAP_AFFECTED"
         )
-    assert seen, "有运行归档，但 CAP_AFFECTED 指定的一条都没读到"
+    if not seen:
+        # 归档保留策略会清掉旧轮：只因为本机新跑了一轮就让这条红，是把
+        # "没有样本可核"误报成"时间线错了"。本机无样本时与完全无归档同等跳过。
+        pytest.skip("本机没有 CAP_AFFECTED 指定的归档（旧轮已被清理）")
 
 
 @pytest.mark.parametrize("run_id", CAP_AFFECTED)

@@ -10,11 +10,13 @@
 from __future__ import annotations
 
 import threading
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 from pm import testing
 from pm.graph import build_app
-from pm.llm import UsageLedger, _tokens_of, usage_scope
+from pm.llm import UsageLedger, _tokens_of, attach_usage_snapshot, usage_scope
+from pm.nodes.report import report_node
 from pm.state import initial_state
 
 
@@ -31,6 +33,18 @@ def test_ledger_accumulates_per_role():
         "latency_ms": 2000,
     }
     assert snap["evaluator"]["calls"] == 1
+
+
+def test_attach_usage_snapshot_syncs_report_call_count():
+    led = UsageLedger()
+    led.add("evaluator", 100, 20, 100)
+    led.add("evaluator", 100, 20, 100)
+    led.add_retry_request("evaluator", 1)
+    state = {"llm_calls": 1, "llm_usage": {}}
+    snapshot = attach_usage_snapshot(state, led)
+    assert state["llm_calls"] == 2
+    assert state["llm_usage"] == snapshot
+    assert snapshot["evaluator"]["retry_requests"] == 1
 
 
 def test_ledger_negative_values_clamped():
@@ -102,6 +116,37 @@ def test_tokens_of_various_shapes():
     assert _tokens_of(SimpleNamespace()) == (0, 0)
     # 异常对象也不炸
     assert _tokens_of(None) == (0, 0)  # type: ignore[arg-type]
+
+
+def test_report_node_uses_ledger_call_count():
+    with usage_scope() as ledger:
+        ledger.add("evaluator", 100, 20, 100)
+        ledger.add("evaluator", 100, 20, 100)
+        state = initial_state(task="分析销售数据", target_model="fake")
+        state["llm_calls"] = 1
+        patch = report_node(state)
+    assert patch["llm_calls"] == 2
+    assert "LLM 调用次数：2" in patch["final_report"]
+
+
+def test_pipeline_report_count_matches_ledger(monkeypatch):
+    from pm.cli import pipeline
+
+    original_scope = pipeline.usage_scope
+
+    @contextmanager
+    def scope_with_extra_success():
+        with original_scope() as ledger:
+            yield ledger
+            for _ in range(100):
+                ledger.add("evaluator", 1, 1, 1)
+
+    monkeypatch.setattr(pipeline, "usage_scope", scope_with_extra_success)
+    args = SimpleNamespace(checkpoint=None, thread_id=None, interactive=False, max_iter=0)
+    init = initial_state(task="分析销售数据", target_model="fake", n_test_cases=1, max_iterations=0)
+    with testing.fake_backend("progress"):
+        final = pipeline.run_pipeline(args, init)
+    assert final["llm_calls"] == sum(row["calls"] for row in final["llm_usage"].values())
 
 
 def test_graph_run_records_usage_snapshot():

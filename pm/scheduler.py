@@ -29,8 +29,8 @@ from pathlib import Path
 from typing import Any, cast
 
 from .graph import build_app
+from .llm import attach_usage_snapshot, usage_scope
 from .llm import int_env as _int_env
-from .llm import usage_scope
 from .paths import (
     log_dir as _log_dir,  # 唯一实现在 pm/paths.py；测试 monkeypatch 的是本模块这个名字
 )
@@ -426,7 +426,7 @@ class TaskManager:
                 for chunk in app.stream(init, config, stream_mode="values"):
                     final = dict(chunk)
                     # token 用量随节点推进实时可见，不用等到任务结束
-                    final["llm_usage"] = ledger.snapshot()
+                    attach_usage_snapshot(final, ledger)
                     # 终态 chunk 必须先落 result 再刷 progress：轮询方从 progress 快照
                     # 读到 status=passed 就会立即取报告；若 result 尚未落库，get_status
                     # 只能兜底读 progress，而 /api/report 仍为空——"status 已 passed、
@@ -434,7 +434,7 @@ class TaskManager:
                     if chunk.get("final_report"):
                         self.store.update_task(run_id, result=final)
                     self.store.update_task(run_id, progress=_progress_of(final))
-                final["llm_usage"] = ledger.snapshot()
+                attach_usage_snapshot(final, ledger)
 
             report_path, _ = _save_artifacts(run_id, final)
             self.store.update_task(run_id, result=final, report_path=report_path, status="finished")

@@ -2,8 +2,9 @@
 
 **中文** · [English](README.en.md) · [Releases](https://github.com/fengxingxuerong/prompt-master/releases)
 
-> 把「让 AI 分析销售数据」这种一句话需求，变成**被测过、被评过、被证伪过一轮**的提示词，
-> 并如实说清哪里还不行。产出四件：最终提示词 / 交付报告 / 可选 SKILL.md / 机器可读 JSON。
+> **先审计，再优化；评分环是实验功能。** 零调用就能查出提示词的确定性硬伤；
+> 要打分/迭代时才进入实验性的评分环——它会如实标出"这把尺子当前能不能信"，
+> 不把没校准的 Δ 包装成质量提升。产出四件：最终提示词 / 交付报告 / 可选 SKILL.md / 机器可读 JSON。
 
 ![零调用提示词审计：同一份提示词，改之前命中 suppressive_rule（退出码 1），改好之后干净（退出码 0）](docs/assets/check-demo.png)
 
@@ -31,6 +32,11 @@
 | 在编码 Agent 里当技能用（Claude Code / Codex / Cursor…） | `npx skills add https://github.com/fengxingxuerong/prompt-master --skill prompt-master`，或 `/plugin marketplace add fengxingxuerong/prompt-master` 再 `/plugin install prompt-master@prompt-master-tools` | 默认只做零调用体检 |
 | 让每个 PR 自动只拦"新引入"的坑 | GitHub Action：`uses: fengxingxuerong/prompt-master@main` + `with: paths: prompts/*.md` | **零调用** |
 | 不想碰命令行 | `run.py panel`（浏览器小窗）/ `run.py desktop`（原生窗，可选附件） | 生成计费 |
+
+> ⚠️ **评分环（`--task` 完整闭环）当前是实验功能**：2026-12-02 的 23 条 owner 锚点校准里，
+> 评委与人工的达标一致性 κ 为负、接近随机；报告会明确写「Δ 不可采信 / 无校准支撑」。
+> 可以拿它生成与修订提示词，但**不要把 Δ 当质量提升的证据**。稳定通道是零调用的
+> `run.py check` / `run.py gate` / `run.py diff`；评分结论请人工抽查最终提示词后再用。
 
 ## 30 秒跑通
 
@@ -167,7 +173,7 @@ pm/                 产品实现（nodes/ 图节点、cli/ 命令、modelhub/ �
 run.py run_server.py  两个入口薄壳（真实逻辑在 pm/cli/、pm/server.py）
 docs/               agent-cli-guide（CLI）· rest-api（HTTP）· operations（验证/部署/门禁）
                     evaluation（评分方法学与实测）· agent-skill · suite/（三服务）
-tests/              pytest 用例（CI 门禁；2260 条，无 Key、禁止真实出网）
+tests/              pytest 用例（CI 门禁；2284 条，无 Key、禁止真实出网）
 extras/             可选附件（桌面窗口 + 项目扫描/分析后端）：不随 `pip install .` 安装，不入主门禁
 case_templates/     可直接喂 --cases-file 的领域用例集
 releases/           三服务套件与历史发布快照（不是本产品）

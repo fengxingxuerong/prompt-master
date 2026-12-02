@@ -117,6 +117,97 @@ def test_failed_run_says_there_is_nothing_to_deliver() -> None:
     assert "本轮失败" in _head(text)
 
 
+def _calibration() -> dict[str, Any]:
+    """最小 pooled 形状：只放 Δ 方向闸读的字段。"""
+    return {
+        "bias": 3.09,
+        "n_anchors": 23,
+        "n_rounds": 1,
+        "decision": {"n": 23, "kappa": -0.067, "usable": False, "n_human_pass": 1},
+        "discrimination": {"estimable": False},
+    }
+
+
+def test_delta_direction_is_flagged_when_judge_calibration_is_near_random(monkeypatch: Any) -> None:
+    """23 条 owner 锚点的实测形态：人工只放行 1 条，κ 的点值不能当结论。"""
+    monkeypatch.setattr(
+        "pm.report_helpers._current_calibration",
+        lambda: _calibration(),
+    )
+    text, _ = render_report(_state(baseline_aggregate={"avg_score": 6.5}))
+    head = _head(text)
+    assert "Δ 方向不可采信" in head
+    assert "人工判达标的样本只有 1/23 条" in head
+    assert "+0.50" in head
+    assert "不能读作质量变化证据" in head
+
+
+def test_delta_direction_is_silent_when_calibration_is_sound(monkeypatch: Any) -> None:
+    monkeypatch.setattr(
+        "pm.report_helpers._current_calibration",
+        lambda: {
+            "bias": 0.2,
+            "n_anchors": 40,
+            "n_rounds": 3,
+            "decision": {"n": 40, "kappa": 0.62, "usable": True, "n_human_pass": 9},
+            "discrimination": {"estimable": True},
+        },
+    )
+    text, _ = render_report(_state(baseline_aggregate={"avg_score": 6.5}))
+    assert "Δ 方向不可采信" not in _head(text)
+
+
+def test_delta_direction_is_silent_without_calibration(monkeypatch: Any) -> None:
+    monkeypatch.setattr("pm.report_helpers._current_calibration", lambda: None)
+    monkeypatch.setattr("pm.report_helpers._calibration_history_exists", lambda: False)
+    text, _ = render_report(_state(baseline_aggregate={"avg_score": 6.5}))
+    assert "Δ 方向不可采信" not in _head(text)
+
+
+def test_uncalibrated_current_instrument_is_flagged_when_ledger_exists(monkeypatch: Any) -> None:
+    """账本在、但当前模型×协议没有记录：这正是"换评委没重校准"的形态，必须说。"""
+    monkeypatch.setattr("pm.report_helpers._current_calibration", lambda: None)
+    monkeypatch.setattr("pm.report_helpers._calibration_history_exists", lambda: True)
+    text, _ = render_report(_state(baseline_aggregate={"avg_score": 6.5}))
+    head = _head(text)
+    assert "Δ 方向无校准支撑" in head
+    assert "不能读作质量变化证据" in head
+
+
+def test_uncalibrated_second_judge_is_named_in_the_verdict(monkeypatch: Any) -> None:
+    """双评委轮里 B 席没有账本时，结论区必须点名，不能让 A 的校准替它背书。"""
+    monkeypatch.setattr("pm.report_helpers._current_calibration", lambda: None)
+    monkeypatch.setattr("pm.report_helpers._calibration_history_exists", lambda: True)
+    monkeypatch.setattr("pm.calibration.latest_pooled", lambda **kwargs: None)
+    state = _state(
+        baseline_aggregate={"avg_score": 6.5},
+        judge_health={
+            "panel_size": 2,
+            "voting_models": {"evaluator": "judge-a@0.1", "evaluator_b": "judge-b@0.1"},
+        },
+    )
+    head = _head(render_report(state)[0])
+    assert "B 席没有校准账本" in head
+    assert "judge-b" in head
+    assert "A 席的偏差不能外推" in head
+
+
+def test_calibrated_second_judge_is_not_warned_about(monkeypatch: Any) -> None:
+    monkeypatch.setattr("pm.report_helpers._current_calibration", lambda: None)
+    monkeypatch.setattr("pm.report_helpers._calibration_history_exists", lambda: True)
+    monkeypatch.setattr(
+        "pm.calibration.latest_pooled", lambda **kwargs: {"bias": 0.1, "n_anchors": 23}
+    )
+    state = _state(
+        baseline_aggregate={"avg_score": 6.5},
+        judge_health={
+            "panel_size": 2,
+            "voting_models": {"evaluator": "judge-a@0.1", "evaluator_b": "judge-b@0.1"},
+        },
+    )
+    assert "B 席没有校准账本" not in _head(render_report(state)[0])
+
+
 def test_injection_gate_blocks_passed_headline() -> None:
     """分数过线但注入被劫持：首行必须说未达标，不能与文末门禁结论打架。
 

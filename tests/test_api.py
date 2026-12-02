@@ -80,6 +80,17 @@ def test_optimize_lifecycle_status_and_report(client):
     assert "## 评分总览" in body["report"]
 
 
+def test_optimize_uses_configured_target_when_request_omits_it(client, monkeypatch):
+    monkeypatch.setenv("PM_TARGET_MODEL", "configured-target")
+    r = client.post(
+        "/api/optimize",
+        json={"task": "让 AI 分析销售数据并给出趋势结论", "n_test_cases": 1, "max_iterations": 1},
+    )
+    assert r.status_code == 200, r.text
+    st = _wait_status(client, r.json()["run_id"])
+    assert st["target_model"] == "configured-target"
+
+
 def test_report_available_immediately_when_terminal(client):
     """终态一到，报告必须立即可读：否则控制台会出现"状态已完成、报告未生成"。
 

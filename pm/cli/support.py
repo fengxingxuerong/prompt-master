@@ -15,6 +15,7 @@ from pm.paths import (
     log_dir as log_dir,  # re-export：唯一实现在 pm/paths.py（schemas / calibration 局部导入走这里）
 )
 from pm.report import judge_seat_absent
+from pm.report_helpers import delta_trust_for_state
 from pm.state import SEED_PROMPT_MAX_CHARS
 from pm.textio import TextDecodeError, read_text_auto, warn_if_fallback
 
@@ -298,6 +299,10 @@ def emit_json_result(final: dict[str, Any], log_path: Path, report_path: Path) -
         # 4 例降级，而 `--json` 的 stdout 里一个字段都没有 ⇒ 桌面端与面板只能显示"—"，
         # 把单评委共识当双评委共识读。判据不在这产生，只是把同一份推导搬过来。
         "baseline_aggregate": final.get("baseline_aggregate"),
+        # Δ 方向闸的机器可读同源结论（2026-12-02）：报告结论区会写"Δ 不可采信"，
+        # 但机器出口此前只有聚合分，桌面端/Agent 看不到这条警告。结构里带
+        # level/reason/kappa/n，不是只给一句人话。
+        "delta_trust": delta_trust_for_state(final),
         "pairwise": final.get("pairwise"),
         "judge_health": final.get("judge_health"),
         "judge_seat_absent": judge_seat_absent(final),

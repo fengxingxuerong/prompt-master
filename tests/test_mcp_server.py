@@ -296,6 +296,12 @@ def test_calibrate_aggregate_is_offline_ledger_read(capture_cli):
     assert "--judge" in args and "evaluator_b" in args
     assert "--scoring-mode" in args and "impression" in args
     assert "--json" in args
+    assert "--model" not in args, "没指定模型时不要伪造一个"
+
+    # 换评委后查旧尺：MCP 也必须能把 --model 透给 CLI，否则 Agent 只能先改环境再改回来
+    M.calibrate_aggregate("evaluator_b", "impression", "old-ruler")
+    args = capture_cli[-1]
+    assert "--model" in args and "old-ruler" in args
 
 
 def test_task_text_with_shell_metacharacters_stays_one_arg(capture_cli):

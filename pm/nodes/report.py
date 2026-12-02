@@ -27,13 +27,17 @@ def report_node(state: State) -> dict[str, Any]:
     # 用量台账在图内收口：报告渲染发生在本节点，早于外层（run_pipeline/scheduler）
     # 写回 state，所以必须在这里从当前上下文取快照，报告里的用量表才非空
     ledger = llm.current_ledger()
-    report, best = render_report(state)
+    report_state = dict(state)
+    if ledger is not None:
+        llm.attach_usage_snapshot(report_state, ledger)
+    report, best = render_report(report_state)
     patch: dict[str, Any] = {
         "final_report": report,
         "prompt": best.get("prompt", state.get("prompt", "")),
     }
     if ledger is not None:
-        patch["llm_usage"] = ledger.snapshot()
+        patch["llm_calls"] = report_state["llm_calls"]
+        patch["llm_usage"] = report_state["llm_usage"]
     return _apply(
         state,
         "report",

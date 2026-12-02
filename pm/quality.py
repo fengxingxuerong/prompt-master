@@ -43,7 +43,6 @@ STRONG_META_MARKERS: list[str] = [
     "你是一位严格的 AI 输出质量评估专家",  # EVALUATOR_SYSTEM
     "生成一批（多条）模拟用户输入",  # MOCKGEN_SYSTEM
     "<输出前自检",  # OPTIMIZER_SYSTEM 的内部自检段
-    "<修订流程（按序执行）",  # REVISER_SYSTEM
     "<评估流程（按序执行）",  # EVALUATOR_SYSTEM
     "请输出优化后的提示词",  # OPTIMIZER_USER 收尾指令
     "请输出修订后的完整提示词",  # REVISER_USER 收尾指令

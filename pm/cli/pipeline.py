@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from pm.graph import build_app
-from pm.llm import usage_scope
+from pm.llm import attach_usage_snapshot, usage_scope
 
 from .support import recursion_budget
 
@@ -121,7 +121,7 @@ def _rescue_on_interrupt(app: Any, config: Any, ledger: Any) -> None:
         return
     if ledger is not None:
         try:
-            partial["llm_usage"] = ledger.snapshot()
+            attach_usage_snapshot(partial, ledger)
         except Exception:  # noqa: BLE001  台账快照取不到也不能挡住"把状态存下来"这件正事
             pass
     saved = _rescue_artifact(partial)
@@ -159,7 +159,7 @@ def run_pipeline(args: argparse.Namespace, init: dict[str, Any]) -> dict[str, An
         raise
 
     # 台账快照写回 state：报告与 /api/status 直接展示（usage_scope 外已无记账）
-    final["llm_usage"] = ledger.snapshot()
+    attach_usage_snapshot(final, ledger)
     # final 已按 dict[str, Any] 声明：langgraph 的 get_state().values 是 Any，
     # 逐字保留原语义的同时让 mypy 看得见类型（原先的 cast 现在冗余）
     return final

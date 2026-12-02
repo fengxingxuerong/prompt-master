@@ -18,6 +18,7 @@ from .report_helpers import (
     _calibration_disclosure,
     _cases_short_note,
     _delta_avg,
+    _delta_trust_caveat,
     _evaluations,
     _infra_invalid_cases,
     _is_demo_run,
@@ -26,6 +27,7 @@ from .report_helpers import (
     _report_safe_int,
     _seed_arm,
     _test_runs,
+    _uncalibrated_second_judge,
     _verdict_conflict,
     pick_best,
 )
@@ -216,6 +218,12 @@ def _verdict_caveats(state: ReportState, agg: dict[str, Any]) -> list[str]:
             + ("「比你的原稿好多少」" if _seed_arm(state) else "「比不优化好多少」")
             + "（见「与基线对比」）。"
         )
+    trust = _delta_trust_caveat(_delta_avg(state))
+    if trust:
+        out.append(trust)
+    second_judge = _uncalibrated_second_judge(state)
+    if second_judge:
+        out.append(second_judge)
     if not agg.get("cases_complete", True):
         out.append("- ⚠️ **用例数不足，本次不予判定达标**（见「评分总览」）。")
     absent = judge_seat_absent(state)
@@ -496,7 +504,13 @@ def _judge_source_lines(state: ReportState) -> list[str]:
     if jh.get("homogeneous"):
         lines.append(f"- ⚠️ **评委同源**：{jh.get('note', '')}")
     elif jh.get("models"):
-        lines.append(f"- 评委模型：{'、'.join(sorted(set(jh['models'].values())))}")
+        # 只列投票席：旧归档没有 `voting_models`，退回 models 时也必须剔掉
+        # arbiter——`PM_JUDGES=1` 的轮次里它从未评分，列出来会被读成第二个评委。
+        models = jh.get("voting_models")
+        if not isinstance(models, dict) or not models:
+            models = {k: v for k, v in jh["models"].items() if k != "arbiter"}
+        if models:
+            lines.append(f"- 投票评委模型：{'、'.join(sorted(set(models.values())))}")
     # 分数出自谁：双评委分差超阈值时采信的是**第三方单评委**，两位原评委的分只留在
     # judge_scores 里。真跑实测占 9/26 轮（两个已完成 run，冻结口径；见 llm_e2e_matrix 发现 13），不是边角情况，但报告此前从不说明，
     # 读者会以为表里每个数都是两位评委的共识（n_arbitrated 只进过 trace）。

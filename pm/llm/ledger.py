@@ -77,6 +77,21 @@ class UsageLedger:
         return out
 
 
+def successful_call_count(usage: dict[str, Any]) -> int:
+    """统计真实成功的 HTTP 调用；结构化降级重试会多于节点逻辑调用数。"""
+    return sum(
+        max(0, int(row.get("calls", 0) or 0)) for row in usage.values() if isinstance(row, dict)
+    )
+
+
+def attach_usage_snapshot(state: dict[str, Any], ledger: UsageLedger) -> dict[str, dict[str, int]]:
+    """把台账写回 state，并让报告调用数与逐角色账本保持同一口径。"""
+    snapshot = ledger.snapshot()
+    state["llm_usage"] = snapshot
+    state["llm_calls"] = max(int(state.get("llm_calls", 0) or 0), successful_call_count(snapshot))
+    return snapshot
+
+
 _LEDGER_VAR: ContextVar[UsageLedger | None] = ContextVar("pm_usage_ledger", default=None)
 
 
