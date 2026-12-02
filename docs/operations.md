@@ -256,7 +256,7 @@ node examples/browser_runtime_check.cjs http://127.0.0.1:8097/
 ### 发版与 PyPI 发布（2026-10-23 起）
 
 **版本线**：产品版本只有一处事实源 `pm/__init__.py:__version__`（`pyproject` 用 `dynamic` 读它）；
-`git tag v1.x` 是**套件发布线**，与产品线独立，别混。产品线 tag 用 **`v<产品版本>`**（当前 `v2.5.0`）。
+`git tag v1.x` 是**套件发布线**，与产品线独立，别混。产品线 tag 用 **`v<产品版本>`**（当前 `v2.6.0`）。
 
 一次性检查（任何机器都能跑，不联网、不花钱）：
 
@@ -312,11 +312,12 @@ python run.py calibrate       # ④ 评委可信度校准 + 漂移对比
   （台账原则不动、缓存靠清除/重跑、死重由 `scripts/logs_usage.py` 只读列出后 owner 手动整删）。
 - 配套守卫：`tests/test_logs_archive.py`（dry-run 零写入 / commit 不改字节 / 文档引用不归档）。
 
-### 尚待 owner 亲决（2026-11-26 更新：v2.5.0 发布列车，剩三项）
+### 尚待 owner 亲决（2026-12-02 更新：v2.6.0 发布列车，剩三项）
 
 `v2.3.0` 已用 release.yml 在真实 Runner 上跑通四条 gate（build-check / artifact /
 github-release / pypi 降级），GitHub Release 已生成；`v2.4.0` tag 已于 2026-11-13
-推送；`v2.5.0`（版本化考卷 + 实验矩阵 + 反馈信号补盲）走同一通道。剩三项
+推送；`v2.5.0`（版本化考卷 + 实验矩阵 + 反馈信号补盲）已推送；`v2.6.0`
+（SARIF / Action 摘要 / pre-commit 钩子 / 静态 demo）走同一通道。剩三项
 **仍只差 owner 亲自动手**：
 
 1. **PyPI 上传**：`.github/workflows/release.yml` 已配好 pypi job，上传路径 100% 就绪

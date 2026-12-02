@@ -1,5 +1,28 @@
 # Release notes
 
+## 2.6.0 — 2026-12-02（CI 可见性 + 本地钩子 + 审计 demo）
+
+**SARIF 2.1.0 出口**：`run.py check --prompt-file x.md --sarif` 把零调用体检结果翻成
+GitHub Code Scanning 能直接消费的格式（`version` / `runs[].tool.driver.rules` /
+`results[].locations[].physicalLocation.region` 全给）。规则命中仍由 `pm.quality`
+决定，SARIF 只做格式翻译，不改退出码；`--json` 与 `--sarif` 互斥，`--cases-file`
+暂不支持 SARIF。新增 6 条回归（版本、规则、位置、干净提示词、文件 URI、互斥）。
+
+**GitHub Action 人读摘要**：执行体追加写 `$GITHUB_STEP_SUMMARY`，PR 首页直接看到
+「通过 / 拦下 / 未做判定」三种结论与体检、跳过、新引入计数；完整差分仍在 job 日志。
+
+**pre-commit 钩子**：新增 `.pre-commit-hooks.yaml` 与 `prompt-master-precommit`
+入口。pre-commit 一次会追加多个文件名，适配器逐个跑 `check`、返回最严重退出码；
+默认只扫 `prompts/**/*.md|txt`，提示词在别处时用 `files` 覆盖。新增 3 条回归。
+
+**静态 demo**：`docs/demo/index.html`，单文件无外部依赖；首屏是真实 `check`
+改前 `exit 1` / 改后 `exit 0` 的终端输出，并给出 CLI、SARIF、pre-commit 的
+copy-paste 用法。已用 Edge 无头模式检查桌面与 500px 布局、`node --check` 校验内联 JS。
+
+**测试**：2292 条（无 Key、禁止真实出网）；pre-commit 8 条钩子全绿。
+**诚实边界不变**：SARIF / 摘要 / 钩子只放大「确定性规则」的可见性，不证明评分环可信；
+评分结论仍按 `docs/evaluation.md` 的校准披露读。
+
 ## 2.5.0 — 2026-11-26（版本化考卷 + 实验矩阵 + 反馈信号补盲）
 
 **版本化考卷（`run.py dataset`）**：`add` / `show` / `diff` 三个子命令，把用例集存成
