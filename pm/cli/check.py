@@ -19,6 +19,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from pm import __version__
 from pm.casesaudit import DEFAULT_MODE, audit_cases
 from pm.prompts import WRAPPER_TAGS
 from pm.quality import (
@@ -29,6 +30,7 @@ from pm.quality import (
     delimiter_problems,
     structure_items,
 )
+from pm.sarif import prompt_check_sarif
 from pm.textio import TextDecodeError, read_text_auto, warn_if_fallback
 from pm.verdict import attach, decide, unvalidated
 
@@ -300,10 +302,20 @@ def check_command(argv: list[str]) -> int:
         help=f"用例集没写 mode 时的缺省（与 run.py 同一份常量与同一个校验器，默认 {DEFAULT_MODE}）",
     )
     p.add_argument("--json", action="store_true", help="输出 JSON（智能体消费）")
+    p.add_argument(
+        "--sarif",
+        action="store_true",
+        help="输出 SARIF 2.1.0（GitHub Code Scanning / CI 注解消费；只支持提示词体检）",
+    )
     p.add_argument("-v", "--verbose", action="store_true")
     args = p.parse_args(argv)
 
     setup_logging(args.verbose)
+
+    if args.json and args.sarif:
+        p.error("--json 与 --sarif 互斥：一次只给一种机器格式，退出码才有单一含义")
+    if args.sarif and args.cases_file:
+        p.error("--sarif 只支持 --prompt/--prompt-file 的提示词体检，不支持 --cases-file")
 
     if args.cases_file:
         if args.prompt or args.prompt_file:
@@ -322,7 +334,10 @@ def check_command(argv: list[str]) -> int:
     findings = collect_findings(text)
     stats = summarize(text)
 
-    if args.json:
+    if args.sarif:
+        sarif = prompt_check_sarif(source, findings, version=__version__, text=text)
+        print(json.dumps(sarif, ensure_ascii=False, indent=2))
+    elif args.json:
         print(
             json.dumps(
                 _prompt_payload(source, findings, stats),

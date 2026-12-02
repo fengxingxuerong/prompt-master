@@ -111,7 +111,7 @@ python run.py calibrate --aggregate     # 零调用，纯账本重算
 |---|---|---|
 | 优化闭环 | `run.py --task`（或 `POST /api/optimize`） | 澄清 → 生成 → 用例 → 执行 → 评估 → 修订；带基线对照与成对盲评 |
 | 原稿改进 | 加 `--prompt-file 我的提示词.md` | 只对**你已有的那一版**做最小改动（保留术语与字段名）；Δ 读作「比你自己的版本好多少」 |
-| 静态体检 | `run.py check`（`--prompt-file` / `--cases-file`） | **零调用、零出网**：量一版提示词，或数一份用例集有几票真能否决 |
+| 静态体检 | `run.py check`（`--prompt-file` / `--cases-file`） | **零调用、零出网**：量一版提示词，或数一份用例集有几票真能否决；`--sarif` 可直接进 GitHub Code Scanning |
 | 版本差分 | `run.py diff A B` / `--base-ref origin/main x.md` | **零调用**：改了什么、修好几条、新引入几条；适合放进你自己的 CI |
 | 改动门禁 | `run.py gate` | **零调用**：只拦本次**新引入**的规则失败模式（判增量不判绝对值）。⚠️ 对象是 Python 模块里的「全大写 = 字符串常量」提示词模板（默认 `pm/prompts.py`）；**markdown 提示词文件走 `diff --base-ref`**（实测：把 `.md` 喂给 `gate` 会退 2 报"源码无法解析"） |
 | 事实断言 | `--cases-file cases.json --assert-mode rule` | `exact` / `contains` / `contains-any` / `not-contains` / `regex` 可一票否决；`custom:<名>` 可挂你自己的断言函数 |
@@ -150,6 +150,21 @@ python run.py diff --base-ref origin/main prompts/我的提示词.md
 这个 step 靠**退出码 1** 失败来当门禁。⚠️ 基线里没有的新增文件**没有比较对象**，
 它会跳过并打印"不计入通过" —— 指望新提示词也过闸时，别把跳过读成通过。
 
+**把体检结果送进 GitHub Code Scanning**（SARIF 2.1.0，零调用）：
+
+```yaml
+- name: PromptMaster SARIF
+  continue-on-error: true          # 命中规则时 check 退 1，但 SARIF 已经写出来了
+  run: prompt-master check --prompt-file prompts/我的提示词.md --sarif > prompt-master.sarif
+- uses: github/codeql-action/upload-sarif@v3
+  if: always()                     # 上一步退 1 也要上传，否则 Security 面板永远看不到
+  with:
+    sarif_file: prompt-master.sarif
+```
+
+从仓库根运行，SARIF 里的 `artifactLocation.uri` 才是仓库相对路径；`--json` 与 `--sarif`
+互斥，`--cases-file` 目前只支持文本/JSON 出口（SARIF 只覆盖提示词体检）。
+
 <details>
 <summary><b>已知边界（按会不会骗到你排序）—— 阅读前先知道这些</b></summary>
 
@@ -173,7 +188,7 @@ pm/                 产品实现（nodes/ 图节点、cli/ 命令、modelhub/ �
 run.py run_server.py  两个入口薄壳（真实逻辑在 pm/cli/、pm/server.py）
 docs/               agent-cli-guide（CLI）· rest-api（HTTP）· operations（验证/部署/门禁）
                     evaluation（评分方法学与实测）· agent-skill · suite/（三服务）
-tests/              pytest 用例（CI 门禁；2284 条，无 Key、禁止真实出网）
+tests/              pytest 用例（CI 门禁；2289 条，无 Key、禁止真实出网）
 extras/             可选附件（桌面窗口 + 项目扫描/分析后端）：不随 `pip install .` 安装，不入主门禁
 case_templates/     可直接喂 --cases-file 的领域用例集
 releases/           三服务套件与历史发布快照（不是本产品）
@@ -187,6 +202,7 @@ releases/           三服务套件与历史发布快照（不是本产品）
 | HTTP 接口 | [`docs/rest-api.md`](docs/rest-api.md) |
 | **工程口径**：门禁、覆盖率地板与逐轮实测、发版惯例、部署、仓库完整结构 | [`docs/operations.md`](docs/operations.md) |
 | 评测方法学（评分协议 / 锚点 / 判别力 / 全部实测与否证） | [`docs/evaluation.md`](docs/evaluation.md) |
+| 同类项目对照与产品边界（promptfoo / prompt-optimizer / Opik / DeepEval） | [`docs/competitive-analysis-2026-12-02.md`](docs/competitive-analysis-2026-12-02.md) |
 | 逐轮迭代账本 | [`docs/iteration/iteration-ledger.md`](docs/iteration/iteration-ledger.md) |
 | 一份交付报告长什么样 | [`docs/sample-report.md`](docs/sample-report.md) |
 | 给别的 Agent 用的技能说明 | [`docs/agent-skill.md`](docs/agent-skill.md) |

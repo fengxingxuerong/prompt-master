@@ -100,6 +100,60 @@ def test_command_reads_prompt_file(tmp_path, capsys):
     assert json.loads(capsys.readouterr().out)["source"] == str(f)
 
 
+def test_sarif_output_shape(capsys):
+    """SARIF 是 GitHub Code Scanning 的通用入口：版本、规则、结果、位置一个都不能少。"""
+    assert check_command(_argv("--prompt", DEFECTY_PROMPT, "--sarif")) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["version"] == "2.1.0"
+    run = payload["runs"][0]
+    assert run["tool"]["driver"]["name"] == "PromptMaster"
+    assert run["tool"]["driver"]["version"]
+    rule_ids = {rule["id"] for rule in run["tool"]["driver"]["rules"]}
+    assert {"constraint_overload", "suppressive_rule"} <= rule_ids
+    assert len(run["results"]) == 2
+    for result in run["results"]:
+        assert result["level"] == "warning"
+        assert result["ruleId"] in rule_ids
+        assert result["message"]["text"]
+        region = result["locations"][0]["physicalLocation"]["region"]
+        assert region["startLine"] >= 1
+        assert region["startLine"] == region["endLine"]
+
+
+def test_sarif_clean_prompt_has_no_results(capsys):
+    assert check_command(_argv("--prompt", CLEAN_PROMPT, "--sarif")) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["runs"][0]["results"] == []
+    assert payload["runs"][0]["tool"]["driver"]["rules"] == []
+
+
+def test_sarif_file_source_uses_the_file_uri(tmp_path, capsys):
+    f = tmp_path / "prompt.md"
+    f.write_text(DEFECTY_PROMPT, encoding="utf-8")
+    assert check_command(_argv("--prompt-file", str(f), "--sarif")) == 1
+    payload = json.loads(capsys.readouterr().out)
+    uri = payload["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["artifactLocation"][
+        "uri"
+    ]
+    assert uri.endswith("prompt.md")
+
+
+def test_sarif_and_json_are_mutually_exclusive(capsys):
+    with pytest.raises(SystemExit) as e:
+        check_command(_argv("--prompt", DEFECTY_PROMPT, "--json", "--sarif"))
+    assert e.value.code == 2
+    assert "互斥" in capsys.readouterr().err
+
+
+def test_sarif_rejects_cases_file(tmp_path, capsys):
+    cases = tmp_path / "cases.json"
+    cases.write_text("[]", encoding="utf-8")
+    with pytest.raises(SystemExit) as e:
+        check_command(_argv("--cases-file", str(cases), "--sarif"))
+    assert e.value.code == 2
+    assert "只支持" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize(
     "argv",
     [

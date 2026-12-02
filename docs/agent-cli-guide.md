@@ -55,6 +55,12 @@ python run.py check --prompt-file 我的提示词.md --json
 # → {"mode":"prompt_check","verdict":"confirmed","ok":true,"findings":[],
 #    "constraints":3,"constraint_limit":8,"delimiter_problems":[],"leak_tags":[],"unvalidated":[]}
 
+# GitHub Code Scanning / CI 注解：同一份判据换成 SARIF 2.1.0（--json 与 --sarif 互斥）
+python run.py check --prompt-file 我的提示词.md --sarif > prompt-master.sarif
+# → {"version":"2.1.0","runs":[{"tool":{"driver":{"name":"PromptMaster",...}},
+#    "results":[{"ruleId":"constraint_overload","level":"warning","locations":[...]}]}]}
+# 注意：--cases-file 目前只支持文本/JSON；SARIF 只覆盖提示词体检。
+
 # 同样零调用，改体检一份用例集：先数清它有几票真能挡住差输出，再决定要不要为它花钱
 python run.py check --cases-file case_templates/sales_analysis.json --json
 # contains-any: {"input":"...","expected":["甲","乙"],"mode":"contains-any"}
