@@ -39,14 +39,14 @@ classifiers = [
 # （锁里的精确版必须落在范围里）。
 dependencies = [
     "langgraph~=1.2.11",
-    "langgraph-checkpoint~=4.2.0",
+    "langgraph-checkpoint>=4.2,<4.4",
     "langgraph-checkpoint-sqlite~=3.1.1",
-    "langchain-core~=1.6.2",
-    "langchain-openai~=1.6.0",
-    "pydantic~=2.13.5",
+    "langchain-core>=1.6.2,<1.10.0",
+    "langchain-openai>=1.6,<1.9",
+    "pydantic>=2.13.5,<2.15.0",
     "python-dotenv~=1.2.3",
-    "fastapi~=0.115.12",
-    "uvicorn[standard]~=0.34.2",
+    "fastapi>=0.115.12,<0.166.0",
+    "uvicorn[standard]>=0.34.2,<0.57.0",
     # pm/mcp_server.py（智能体标准协议接入）。必须 <2，理由见上方注释。
     "mcp>=1.30,<2",
 ]
@@ -75,15 +75,15 @@ release = ["build>=1.2", "twine>=5.1"]
 # pytest-cov/coverage：覆盖率统计（2026-09-13 测试时发现原本没装，补进 dev 组，
 # 避免下次还得临时 pip install 才能出覆盖率数字）
 dev = [
-    "pytest==9.1.1",
-    "ruff==0.16.6",
-    "mypy==2.3.1",
+    "pytest==9.2.0",
+    "ruff==0.17.6",
+    "mypy==2.4.1",
     "pytest-cov==7.1.0",
-    "coverage==7.16.0",
+    "coverage==7.18.0",
     # 本地门禁（.pre-commit-config.yaml 全是 repo:local，只调上面这几个已钉版本的工具，
     # 不联网拉远程钩子仓）。装完必须 `pre-commit install` 才生效：钩子文件不在 .git/hooks 里
     # 就等于没有门禁 —— 2026-09-25 之前这份配置一直是"存在但从未跑过"的状态。
-    "pre-commit==4.5.1",
+    "pre-commit==4.7.0",
 ]
 
 [tool.setuptools]
