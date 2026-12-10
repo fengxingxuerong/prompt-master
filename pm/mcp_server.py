@@ -25,11 +25,14 @@ import urllib.error
 import urllib.request
 from typing import Any
 
-from mcp.server.fastmcp import FastMCP
+try:
+    from mcp.server.mcpserver import MCPServer as _MCPServer
+except ImportError:  # mcp 1.x
+    from mcp.server.fastmcp import FastMCP as _MCPServer
 
 from pm.cliforward import cli_entry
 
-mcp = FastMCP("prompt-master")
+mcp = _MCPServer("prompt-master")
 
 SERVER_URL = os.getenv("PM_SERVER_URL", "http://127.0.0.1:8080").rstrip("/")
 _TERMINAL = {"passed", "max_iterations", "failed", "early_stopped", "needs_clarification"}
