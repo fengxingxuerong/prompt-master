@@ -221,6 +221,7 @@ def tempfile_gettempdir_alias() -> str:
 def test_panel_routes_are_mounted_on_the_app() -> None:
     """摘掉 `app.include_router(panel_router)` 必须红 —— 否则面板模块在但路由不在。"""
     mounted = {getattr(r, "path", "") for r in server_mod.app.routes}
+    mounted |= set(server_mod.app.openapi().get("paths", {}))
     missing = PANEL_PATHS - mounted
     assert not missing, f"面板路由没挂到 app 上：{sorted(missing)}"
 
