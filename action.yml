@@ -34,7 +34,7 @@ runs:
   using: "composite"
   steps:
     - name: "装 Python"
-      uses: "actions/setup-python@v5"
+      uses: "actions/setup-python@v7"
       with:
         python-version: "${{ inputs.python-version }}"
 
