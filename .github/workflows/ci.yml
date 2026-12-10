@@ -16,10 +16,10 @@ jobs:
       # fetch-depth: 0 是「提示词改动回归门禁」的前提：默认浅克隆（depth=1）里
       # 没有基线的历史对象，`git rev-parse <base>` 会失败 → 门禁报"自己没跑起来"（退出码 2）。
       # 那种红是 CI 配置问题，不是提示词问题，日志里两者分得很清楚，但不如一开始就给对。
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
@@ -159,10 +159,10 @@ jobs:
       # 同 linux job：提示词门禁要取历史基线，浅克隆里取不到（fetch-depth 说明见上面）。
       # Windows 侧额外覆盖**路径归一化**：反斜杠、大小写不敏感、CRLF 检出都会让
       # "按仓库相对路径取基线"走出与 linux 不同的分支 —— 那条路出过静默放行的缺陷。
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
