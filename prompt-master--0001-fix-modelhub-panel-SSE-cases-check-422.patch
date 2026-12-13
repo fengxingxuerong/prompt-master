@@ -1,0 +1,427 @@
+From 5c92deba52dd1e95200c50215bc51e569b5861a3 Mon Sep 17 00:00:00 2001
+From: Muse local verification <noreply@muse.local>
+Date: Sun, 13 Dec 2026 05:56:50 +0000
+Subject: [PATCH] =?UTF-8?q?fix(modelhub,panel):=20SSE=20=E7=9C=9F=E6=96=AD?=
+ =?UTF-8?q?=E6=B5=81=E5=81=9C=E4=B8=8A=E6=B8=B8=E3=80=81cases-check=20?=
+ =?UTF-8?q?=E5=9D=8F=E8=BE=93=E5=85=A5=20422?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+真实能力实测（2026-12-13，本地假上游真 socket）发现：
+- sse_gen 是同步生成器，Starlette 丢线程池迭代，客户端 RST 断流
+  取消不到它：网关把上游整条流消费完（实测 7.6s）还记 success。
+  改 async 生成器 + 每帧/每秒轮询 is_disconnected，下游一走停泵
+  关上游；断流不记成功也不记失败（不误伤熔断），台账记
+  client_disconnected。修复后上游 1.1s 内收到 client-gone。
+- /api/panel/cases-check 坏 JSON/非数组/空数组/bogus assert_mode
+  此前转发子进程翻成 502+usage 转储；改为起子进程前 422，
+  assert_mode 加与 CLI 同一白名单 pattern。
+
+回归：sse/panel/stream-contract 88 过，modelhub 相关 92 过，
+ruff/format/mypy(CI 口径) 全过。
+---
+ pm/modelhub/server.py                | 94 ++++++++++++++++------------
+ pm/panel.py                          | 18 +++++-
+ tests/test_panel.py                  |  6 ++
+ tests/test_sse_disconnect_cleanup.py | 84 ++++++++++++++++++++++---
+ 4 files changed, 152 insertions(+), 50 deletions(-)
+
+diff --git a/pm/modelhub/server.py b/pm/modelhub/server.py
+index ca42f25..156504d 100644
+--- a/pm/modelhub/server.py
++++ b/pm/modelhub/server.py
+@@ -13,6 +13,7 @@
+ 
+ from __future__ import annotations
+ 
++import asyncio
+ import contextlib
+ import json
+ import os
+@@ -30,7 +31,7 @@ from dotenv import load_dotenv
+ 
+ load_dotenv()
+ 
+-from fastapi import FastAPI, Header, HTTPException, Response  # noqa: E402
++from fastapi import FastAPI, Header, HTTPException, Request, Response  # noqa: E402
+ from fastapi.responses import HTMLResponse, StreamingResponse  # noqa: E402
+ from pydantic import BaseModel, ConfigDict  # noqa: E402
+ 
+@@ -217,6 +218,7 @@ def list_models(
+ @app.post("/v1/chat/completions")
+ def chat_completions(
+     req: ChatRequest,
++    request: Request,
+     authorization: str | None = Header(default=None),
+     x_api_key: str | None = Header(default=None, alias="X-API-Key"),
+ ) -> Response:
+@@ -234,7 +236,15 @@ def chat_completions(
+     hub = _hub_instance()
+ 
+     if req.stream:
+-        return _stream_response(hub, req, messages, agent_resolved, role_name, params)
++        return _stream_response(
++            hub,
++            req,
++            messages,
++            agent_resolved,
++            role_name,
++            params,
++            is_disconnected=request.is_disconnected,
++        )
+ 
+     try:
+         result = hub.chat(
+@@ -352,6 +362,7 @@ def _stream_response(
+     agent: str | None,
+     role: str | None,
+     params: dict[str, Any],
++    is_disconnected: Any = None,
+ ) -> StreamingResponse:
+     """流式 SSE：按主备链逐个模型尝试；首块前失败自动切下一个。
+ 
+@@ -532,60 +543,67 @@ def _stream_response(
+             len((ch.get("delta") or {}).get("content") or "") for ch in obj.get("choices") or []
+         )
+ 
+-    def sse_gen() -> Iterator[bytes]:
++    async def sse_gen() -> Any:
++        # ⚠️ 必须是 async 生成器（2026-12-13 实测）：同步生成器被 Starlette
++        # 丢进线程池迭代，客户端 RST 断流取消不到那个线程——网关把上游整条
++        # 流消费完（实测 7.6s）还记 success，泵/旗标那套清理根本没机会跑。
++        # 单元测试直接 close() 同步生成器是绿的，真 socket 路径却是漏的。
++        # async 后每帧/每秒轮询 is_disconnected，下游一走就停泵关上游；
++        # 客户端断流不记模型成功、也不记失败（不误伤熔断），台账记
++        # client_disconnected。q.get 是阻塞的，走 to_thread 不堵事件循环。
+         ok = True
++        completed = False
++        client_gone = False
+         content_chars = _frame_content_chars(first)
+         err_in_stream: str | None = None
+-        # D-L2 心跳保活：推理久/上游慢时，15s 无数据会触发中间层读超时断流。
+-        # 泵线程把上游 chunk 推进队列；主循环 15s 取不到数据就发 SSE 注释行
+-        # （": keep-alive"，规范内不当作数据），守护长连接不断。
+-        #
+-        # 泵、队列与"下游已走"旗标的实现搬到 `_open_frame_pump` / `_pump_frames`：
+-        # ① 生命周期（断流要关上游、队列必须有界）是独立的责任，混在 SSE 主循环里
+-        #    既测不到也读不懂；② 复杂度棘轮不接受"加一段兜底就让 CC 涨到 31"。
+-        #
+-        # ⚠️ 首帧 yield 必须在 try 里面（2026-12-11 修）：旧版 `yield first` 在
+-        # try/finally 之外，客户端在首帧后断流时 GeneratorExit 抛在 try 外面，
+-        # finally 永不执行 —— 上游 gen 从不 close、泵也从未起，socket 泄漏。
+-        # 旗标先建好、泵在首帧 yield 之后才起：首帧处断流时泵还没碰上游，
+-        # finally 里的 gen.close() 在本线程同步跑完上游 finally；泵起之后断流
+-        # 则靠旗标停泵、由泵在自己收尾时 close（见 `_pump_frames`）。
+         closed = threading.Event()
+-
+-        # 心跳间隔可配：默认 15s（实测上游慢时 15s 无数据会触发中间层读超时断流）。
+-        # 之所以做成可配而不是写死常量（2026-10-02）：写死时这条心跳路径**无法被测试触发**
+-        # —— 15s 的等待让任何单测都不可接受，于是它长期是覆盖缺口。
+-        # 与 PMH_TIMEOUT / PMH_BREAK_THRESHOLD 等同族，走同一个 env 惯例。
+         HEARTBEAT = float(os.getenv("PMH_HEARTBEAT_SECONDS", "15") or 15)
+ 
+         def hb_comment() -> bytes:
+             return f": keep-alive {int(time.time())}\n\n".encode()
+ 
++        async def downstream_gone() -> bool:
++            if is_disconnected is None:
++                return False
++            try:
++                return bool(await is_disconnected())
++            except Exception:  # noqa: BLE001 - 探测失败不许打死正常流
++                return False
++
+         try:
+             yield first
+             q, closed = _open_frame_pump(gen, request_id, closed)
++            last_yield = time.monotonic()
+             while True:
++                if await downstream_gone():
++                    client_gone = True
++                    err_in_stream = "client_disconnected"
++                    break
+                 try:
+-                    chunk = q.get(timeout=HEARTBEAT)
++                    chunk = await asyncio.to_thread(q.get, True, min(HEARTBEAT, 1.0))
+                 except queue.Empty:
+-                    yield hb_comment()
++                    if time.monotonic() - last_yield >= HEARTBEAT:
++                        yield hb_comment()
++                        last_yield = time.monotonic()
+                     continue
+                 if chunk is None:
++                    completed = True
+                     break
+                 if isinstance(chunk, str):
+                     # 泵线程用 str 只承载一种东西：上游异常的 "ERR::" 哨兵。
+-                    # 其余 str 不是合法 SSE 帧（上游分帧一律是 bytes），丢掉而不是
+-                    # 原样 yield —— 那会把非 bytes 载荷混进 text/event-stream 响应里。
+                     if chunk.startswith("ERR::"):
+                         raise RuntimeError(chunk[5:])
+                     continue
+                 content_chars += _frame_content_chars(chunk)
+                 yield chunk
++                last_yield = time.monotonic()
++        except (asyncio.CancelledError, GeneratorExit):
++            client_gone = True
++            err_in_stream = err_in_stream or "client_disconnected"
++            raise
+         except Exception as e:  # noqa: BLE001
+             ok = False
+             err_in_stream = f"{type(e).__name__}: {e}"[:200]
+-            # 整帧一次性 encode：写成 "data: " + json.dumps(...) + b"\n\n" 是 str 拼 bytes，
+-            # 当场 TypeError，客户端看到的与"上游断流"同一种死法（中断原因彻底丢）
+             yield (
+                 "data: "
+                 + json.dumps(
+@@ -596,17 +614,17 @@ def _stream_response(
+             ).encode("utf-8")
+         finally:
+             # 断流/正常结束都走这里：先旗标停泵，再关上游生成器（释放 socket）。
+-            # 泵已起时这里的 close 可能撞上泵正在迭代（ValueError，被 suppress），
+-            # 那种情况由泵收尾时 close 兜底（`_pump_frames` 的 finally）；
+-            # 泵未起（首帧处断流）时这里同步关完。
+             closed.set()
+             close = getattr(gen, "close", None)
+             if callable(close):
+                 with contextlib.suppress(Exception):
+                     close()
+-            if ok:
++            success = ok and completed and not client_gone
++            if client_gone or not completed:
++                err_in_stream = err_in_stream or "client_disconnected"
++            if success:
+                 hub._mark_success(entry)
+-            else:
++            elif not client_gone:
+                 hub._mark_failure(entry, err_in_stream or "stream error")
+             from pm.modelhub.ledger import append_call_event
+ 
+@@ -614,26 +632,22 @@ def _stream_response(
+                 request_id=request_id,
+                 model=entry.name,
+                 endpoint=entry.base_url,
+-                success=ok,
++                success=success,
+                 latency_ms=int((time.time() - t0) * 1000),
+                 attempts=1,
+                 failovers=0,
+-                http_status=200 if ok else None,
++                http_status=200 if success else None,
+                 error_type=err_in_stream,
+                 error_msg=err_in_stream,
+                 agent=agent,
+                 role=role,
+                 content_chars=content_chars or None,
+             )
+-            # 日聚合也要记（2026-10-31 修）：非流式路径在 253 行记 `record_call`，
+-            # 而流式这条路此前只写台账事件 —— 于是 `/v1/usage` 的 daily 聚合
+-            # **漏掉全部流式调用**。台账（事实源）里有、看板（日聚合）里没有，
+-            # 这种"两个读数各说一套"比缺数据更难查：有人对着看板核对账单，会平白少算一半。
+             record_call(
+                 model=entry.name,
+                 agent=agent or "(unattributed)",
+                 role=role or "",
+-                success=ok,
++                success=success,
+                 latency_ms=int((time.time() - t0) * 1000),
+                 failovers=0,
+                 content_chars=content_chars,
+diff --git a/pm/panel.py b/pm/panel.py
+index e9fc5cd..1116e41 100644
+--- a/pm/panel.py
++++ b/pm/panel.py
+@@ -98,8 +98,13 @@ class PromptIn(BaseModel):
+ class CasesIn(BaseModel):
+     template: str = Field(default="", max_length=80, description="case_templates/ 下的模板名")
+     cases: str = Field(default="", max_length=CASES_MAX_CHARS, description="JSON 数组正文")
++    # 与 CLI assert_mode_arg / OptimizeRequest 同一白名单：此前无 pattern，
++    # bogus 值一路转发到子进程才以 502 + usage 转储的形式爆出来。
+     assert_mode: str = Field(
+-        default="contains", max_length=40, description="单条没写 mode 时的缺省"
++        default="contains",
++        max_length=40,
++        pattern=r"^(exact|contains|contains-any|not-contains|regex|rule|custom:[a-zA-Z][a-zA-Z0-9_]*)$",
++        description="单条没写 mode 时的缺省",
+     )
+ 
+ 
+@@ -160,6 +165,17 @@ async def panel_cases_check(body: CasesIn) -> JSONResponse:
+         except TemplateNotFound as e:
+             raise HTTPException(status_code=404, detail=str(e)) from e
+     elif body.cases.strip():
++        # 坏 JSON / 非数组 / 空数组是用户输入错，必须在起子进程之前 422：
++        # 此前一路转发，CLI 退出码 2 被翻成 502「转发失败」+ usage 转储，
++        # 用户分不清是自己写错还是功能坏了（2026-12-13 实测）。
++        import json
++
++        try:
++            parsed = json.loads(body.cases)
++        except json.JSONDecodeError as e:
++            raise HTTPException(status_code=422, detail=f"cases 不是合法 JSON：{e}") from e
++        if not isinstance(parsed, list) or not parsed:
++            raise HTTPException(status_code=422, detail="cases 必须是非空 JSON 数组")
+         with tempfile.TemporaryDirectory() as d:
+             f = Path(d) / "cases.json"
+             f.write_text(body.cases, encoding="utf-8")
+diff --git a/tests/test_panel.py b/tests/test_panel.py
+index 8d589bd..0485566 100644
+--- a/tests/test_panel.py
++++ b/tests/test_panel.py
+@@ -476,6 +476,12 @@ def test_panel_data_routes_honor_pm_api_token(client, monkeypatch) -> None:
+         ("/api/panel/cases-check", {"template": "", "cases": "   "}),
+         ("/api/panel/diff", {"before": "x", "after": ""}),
+         ("/api/panel/check", {"prompt": "超长" * 20000}),
++        # 2026-12-13 实测：坏 JSON/非数组/空数组/bogus assert_mode 此前
++        # 一路转发子进程，翻成 502 + usage 转储；用户输入错应 422。
++        ("/api/panel/cases-check", {"cases": "not json"}),
++        ("/api/panel/cases-check", {"cases": "{}"}),
++        ("/api/panel/cases-check", {"cases": "[]"}),
++        ("/api/panel/cases-check", {"template": "support_triage.json", "assert_mode": "bogus"}),
+     ],
+ )
+ def test_bad_requests_are_rejected_before_any_subprocess(
+diff --git a/tests/test_sse_disconnect_cleanup.py b/tests/test_sse_disconnect_cleanup.py
+index 68c20b5..579f33a 100644
+--- a/tests/test_sse_disconnect_cleanup.py
++++ b/tests/test_sse_disconnect_cleanup.py
+@@ -10,13 +10,16 @@
+ 
+ 两条都是"每条断流留一份"，长跑网关下会累积。
+ 
+-测试取的是**同步生成器本体**：把 `StreamingResponse` 换成一个只记参数的壳，
+-拿到 `_stream_response` 交给它去流的那支生成器，再对它做 `next()/close()` ——
++测试取的是**生成器本体**：把 `StreamingResponse` 换成一个只记参数的壳，
++拿到 `_stream_response` 交给它去流的那支生成器，再对它做 `anext()/aclose()` ——
++（2026-12-13 起 sse_gen 是 async：同步生成器在线程池里迭代，客户端 RST
++断流取消不到它，真 socket 实测网关把上游整条流消费完还记 success。）
+ 这样测的是真实代码路径，而不是"Starlette 会不会替我们关"这种别人的实现细节。
+ """
+ 
+ from __future__ import annotations
+ 
++import asyncio
+ import time
+ from typing import Any
+ 
+@@ -52,7 +55,7 @@ def _req() -> Any:
+ 
+ 
+ def _capture_stream(monkeypatch: pytest.MonkeyPatch, fake_upstream: Any) -> Any:
+-    """跑一次 `_stream_response`，返回它交给 StreamingResponse 的**同步生成器**。"""
++    """跑一次 `_stream_response`，返回它交给 StreamingResponse 的生成器。"""
+     captured: dict[str, Any] = {}
+ 
+     class _Capture:
+@@ -68,6 +71,22 @@ def _capture_stream(monkeypatch: pytest.MonkeyPatch, fake_upstream: Any) -> Any:
+     return captured["gen"]
+ 
+ 
++def _anext(it: Any) -> Any:
++    return asyncio.run(anext(it))
++
++
++def _aclose(it: Any) -> None:
++    asyncio.run(it.aclose())
++
++
++def _drain(it: Any) -> None:
++    async def collect() -> None:
++        async for _ in it:
++            pass
++
++    asyncio.run(collect())
++
++
+ def test_client_disconnect_closes_the_upstream_generator(monkeypatch: pytest.MonkeyPatch) -> None:
+     """关掉下游生成器后，上游生成器的 finally 必须跑到（= socket 被释放）。"""
+     closed: list[str] = []
+@@ -83,9 +102,9 @@ def test_client_disconnect_closes_the_upstream_generator(monkeypatch: pytest.Mon
+         return "m1", gen()
+ 
+     it = _capture_stream(monkeypatch, fake_stream_upstream)
+-    next(it)  # 首帧
++    _anext(it)  # 首帧
+     assert closed == [], "还没断流，上游不该提前关"
+-    it.close()  # 模拟客户端断流
++    _aclose(it)  # 模拟客户端断流
+     assert closed == ["upstream-closed"], "客户端断流后上游生成器没被 close（socket 泄漏）"
+ 
+ 
+@@ -107,8 +126,8 @@ def test_disconnect_stops_the_pump(monkeypatch: pytest.MonkeyPatch) -> None:
+         return "m1", gen()
+ 
+     it = _capture_stream(monkeypatch, fake_stream_upstream)
+-    next(it)
+-    it.close()
++    _anext(it)
++    _aclose(it)
+     time.sleep(0.05)
+     assert gate == ["closed"], "断流后上游仍没被关"
+     assert produced < 10_000, "断流后泵仍在把上游读穿"
+@@ -136,8 +155,7 @@ def test_stream_call_lands_in_the_daily_aggregate(monkeypatch: pytest.MonkeyPatc
+         return "m1", gen()
+ 
+     it = _capture_stream(monkeypatch, fake_stream_upstream)
+-    for _ in it:  # 正常跑完
+-        pass
++    _drain(it)  # 正常跑完
+ 
+     daily = load_daily()
+     # 形状：{日: {calls, success, by_model: {模型: {...}}, ...}}
+@@ -199,3 +217,51 @@ def test_pump_queue_is_bounded() -> None:
+     pump_src = inspect.getsource(S._pump_frames)
+     assert "closed.is_set()" in pump_src
+     assert "queue.Full" in pump_src, "队列满了没有退出路径"
++
++
++def test_is_disconnected_poll_stops_upstream_without_marking_model(
++    monkeypatch: pytest.MonkeyPatch,
++) -> None:
++    """真 socket 断流路径（2026-12-13 实测）：客户端 RST 后网关曾把上游
++    整条流消费完并记 success。现在 sse_gen 轮询 is_disconnected，
++    下游一走就停泵关上游，且不记成功、不记失败（不误伤熔断）。"""
++    closed: list[str] = []
++    hub = _FakeHub(_entry())
++
++    def fake_stream_upstream(*_a: Any, **_k: Any) -> tuple[str, Any]:
++        def gen() -> Any:
++            try:
++                while True:
++                    yield b'data: {"choices":[{"delta":{"content":"x"}}]}\n\n'
++                    time.sleep(0.01)
++            finally:
++                closed.append("upstream-closed")
++
++        return "m1", gen()
++
++    captured: dict[str, Any] = {}
++
++    class _Capture:
++        def __init__(self, gen: Any, **kwargs: Any):
++            captured["gen"] = gen
++
++    monkeypatch.setattr(S, "stream_upstream", fake_stream_upstream)
++    monkeypatch.setattr(S, "StreamingResponse", _Capture)
++
++    async def gone() -> bool:
++        return True
++
++    S._stream_response(
++        hub,
++        _req(),
++        [{"role": "user", "content": "hi"}],
++        None,
++        None,
++        {},
++        is_disconnected=gone,
++    )
++    _drain(captured["gen"])
++    time.sleep(0.05)
++    assert closed == ["upstream-closed"], "下游已走，上游没被关"
++    assert hub.successes == 0, "客户端断流不许记模型成功"
++    assert hub.failures == [], "客户端断流不许记模型失败（误伤熔断）"
+-- 
+2.43.0
+
