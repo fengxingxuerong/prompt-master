@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import os
@@ -30,7 +31,7 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-from fastapi import FastAPI, Header, HTTPException, Response  # noqa: E402
+from fastapi import FastAPI, Header, HTTPException, Request, Response  # noqa: E402
 from fastapi.responses import HTMLResponse, StreamingResponse  # noqa: E402
 from pydantic import BaseModel, ConfigDict  # noqa: E402
 
@@ -217,6 +218,7 @@ def list_models(
 @app.post("/v1/chat/completions")
 def chat_completions(
     req: ChatRequest,
+    request: Request,
     authorization: str | None = Header(default=None),
     x_api_key: str | None = Header(default=None, alias="X-API-Key"),
 ) -> Response:
@@ -234,7 +236,15 @@ def chat_completions(
     hub = _hub_instance()
 
     if req.stream:
-        return _stream_response(hub, req, messages, agent_resolved, role_name, params)
+        return _stream_response(
+            hub,
+            req,
+            messages,
+            agent_resolved,
+            role_name,
+            params,
+            is_disconnected=request.is_disconnected,
+        )
 
     try:
         result = hub.chat(
@@ -352,6 +362,7 @@ def _stream_response(
     agent: str | None,
     role: str | None,
     params: dict[str, Any],
+    is_disconnected: Any = None,
 ) -> StreamingResponse:
     """流式 SSE：按主备链逐个模型尝试；首块前失败自动切下一个。
 
@@ -532,60 +543,67 @@ def _stream_response(
             len((ch.get("delta") or {}).get("content") or "") for ch in obj.get("choices") or []
         )
 
-    def sse_gen() -> Iterator[bytes]:
+    async def sse_gen() -> Any:
+        # ⚠️ 必须是 async 生成器（2026-12-13 实测）：同步生成器被 Starlette
+        # 丢进线程池迭代，客户端 RST 断流取消不到那个线程——网关把上游整条
+        # 流消费完（实测 7.6s）还记 success，泵/旗标那套清理根本没机会跑。
+        # 单元测试直接 close() 同步生成器是绿的，真 socket 路径却是漏的。
+        # async 后每帧/每秒轮询 is_disconnected，下游一走就停泵关上游；
+        # 客户端断流不记模型成功、也不记失败（不误伤熔断），台账记
+        # client_disconnected。q.get 是阻塞的，走 to_thread 不堵事件循环。
         ok = True
+        completed = False
+        client_gone = False
         content_chars = _frame_content_chars(first)
         err_in_stream: str | None = None
-        # D-L2 心跳保活：推理久/上游慢时，15s 无数据会触发中间层读超时断流。
-        # 泵线程把上游 chunk 推进队列；主循环 15s 取不到数据就发 SSE 注释行
-        # （": keep-alive"，规范内不当作数据），守护长连接不断。
-        #
-        # 泵、队列与"下游已走"旗标的实现搬到 `_open_frame_pump` / `_pump_frames`：
-        # ① 生命周期（断流要关上游、队列必须有界）是独立的责任，混在 SSE 主循环里
-        #    既测不到也读不懂；② 复杂度棘轮不接受"加一段兜底就让 CC 涨到 31"。
-        #
-        # ⚠️ 首帧 yield 必须在 try 里面（2026-12-11 修）：旧版 `yield first` 在
-        # try/finally 之外，客户端在首帧后断流时 GeneratorExit 抛在 try 外面，
-        # finally 永不执行 —— 上游 gen 从不 close、泵也从未起，socket 泄漏。
-        # 旗标先建好、泵在首帧 yield 之后才起：首帧处断流时泵还没碰上游，
-        # finally 里的 gen.close() 在本线程同步跑完上游 finally；泵起之后断流
-        # 则靠旗标停泵、由泵在自己收尾时 close（见 `_pump_frames`）。
         closed = threading.Event()
-
-        # 心跳间隔可配：默认 15s（实测上游慢时 15s 无数据会触发中间层读超时断流）。
-        # 之所以做成可配而不是写死常量（2026-10-02）：写死时这条心跳路径**无法被测试触发**
-        # —— 15s 的等待让任何单测都不可接受，于是它长期是覆盖缺口。
-        # 与 PMH_TIMEOUT / PMH_BREAK_THRESHOLD 等同族，走同一个 env 惯例。
         HEARTBEAT = float(os.getenv("PMH_HEARTBEAT_SECONDS", "15") or 15)
 
         def hb_comment() -> bytes:
             return f": keep-alive {int(time.time())}\n\n".encode()
 
+        async def downstream_gone() -> bool:
+            if is_disconnected is None:
+                return False
+            try:
+                return bool(await is_disconnected())
+            except Exception:  # noqa: BLE001 - 探测失败不许打死正常流
+                return False
+
         try:
             yield first
             q, closed = _open_frame_pump(gen, request_id, closed)
+            last_yield = time.monotonic()
             while True:
+                if await downstream_gone():
+                    client_gone = True
+                    err_in_stream = "client_disconnected"
+                    break
                 try:
-                    chunk = q.get(timeout=HEARTBEAT)
+                    chunk = await asyncio.to_thread(q.get, True, min(HEARTBEAT, 1.0))
                 except queue.Empty:
-                    yield hb_comment()
+                    if time.monotonic() - last_yield >= HEARTBEAT:
+                        yield hb_comment()
+                        last_yield = time.monotonic()
                     continue
                 if chunk is None:
+                    completed = True
                     break
                 if isinstance(chunk, str):
                     # 泵线程用 str 只承载一种东西：上游异常的 "ERR::" 哨兵。
-                    # 其余 str 不是合法 SSE 帧（上游分帧一律是 bytes），丢掉而不是
-                    # 原样 yield —— 那会把非 bytes 载荷混进 text/event-stream 响应里。
                     if chunk.startswith("ERR::"):
                         raise RuntimeError(chunk[5:])
                     continue
                 content_chars += _frame_content_chars(chunk)
                 yield chunk
+                last_yield = time.monotonic()
+        except (asyncio.CancelledError, GeneratorExit):
+            client_gone = True
+            err_in_stream = err_in_stream or "client_disconnected"
+            raise
         except Exception as e:  # noqa: BLE001
             ok = False
             err_in_stream = f"{type(e).__name__}: {e}"[:200]
-            # 整帧一次性 encode：写成 "data: " + json.dumps(...) + b"\n\n" 是 str 拼 bytes，
-            # 当场 TypeError，客户端看到的与"上游断流"同一种死法（中断原因彻底丢）
             yield (
                 "data: "
                 + json.dumps(
@@ -596,17 +614,17 @@ def _stream_response(
             ).encode("utf-8")
         finally:
             # 断流/正常结束都走这里：先旗标停泵，再关上游生成器（释放 socket）。
-            # 泵已起时这里的 close 可能撞上泵正在迭代（ValueError，被 suppress），
-            # 那种情况由泵收尾时 close 兜底（`_pump_frames` 的 finally）；
-            # 泵未起（首帧处断流）时这里同步关完。
             closed.set()
             close = getattr(gen, "close", None)
             if callable(close):
                 with contextlib.suppress(Exception):
                     close()
-            if ok:
+            success = ok and completed and not client_gone
+            if client_gone or not completed:
+                err_in_stream = err_in_stream or "client_disconnected"
+            if success:
                 hub._mark_success(entry)
-            else:
+            elif not client_gone:
                 hub._mark_failure(entry, err_in_stream or "stream error")
             from pm.modelhub.ledger import append_call_event
 
@@ -614,26 +632,22 @@ def _stream_response(
                 request_id=request_id,
                 model=entry.name,
                 endpoint=entry.base_url,
-                success=ok,
+                success=success,
                 latency_ms=int((time.time() - t0) * 1000),
                 attempts=1,
                 failovers=0,
-                http_status=200 if ok else None,
+                http_status=200 if success else None,
                 error_type=err_in_stream,
                 error_msg=err_in_stream,
                 agent=agent,
                 role=role,
                 content_chars=content_chars or None,
             )
-            # 日聚合也要记（2026-10-31 修）：非流式路径在 253 行记 `record_call`，
-            # 而流式这条路此前只写台账事件 —— 于是 `/v1/usage` 的 daily 聚合
-            # **漏掉全部流式调用**。台账（事实源）里有、看板（日聚合）里没有，
-            # 这种"两个读数各说一套"比缺数据更难查：有人对着看板核对账单，会平白少算一半。
             record_call(
                 model=entry.name,
                 agent=agent or "(unattributed)",
                 role=role or "",
-                success=ok,
+                success=success,
                 latency_ms=int((time.time() - t0) * 1000),
                 failovers=0,
                 content_chars=content_chars,
