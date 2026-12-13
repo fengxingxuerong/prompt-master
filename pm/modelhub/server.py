@@ -355,6 +355,83 @@ def _pump_frames(gen: Any, q: Any, closed: Any) -> None:
             q.put_nowait(None)
 
 
+def _hb_comment() -> bytes:
+    return f": keep-alive {int(time.time())}\n\n".encode()
+
+
+async def _downstream_gone(is_disconnected: Any) -> bool:
+    if is_disconnected is None:
+        return False
+    try:
+        return bool(await is_disconnected())
+    except Exception:  # noqa: BLE001 - 探测失败不许打死正常流
+        return False
+
+
+def _finalize_sse_stream(
+    hub: ModelHub,
+    entry: ModelEntry,
+    gen: Any,
+    closed: threading.Event,
+    *,
+    ok: bool,
+    completed: bool,
+    client_gone: bool,
+    err_in_stream: str | None,
+    content_chars: int,
+    request_id: str,
+    t0: float,
+    agent: str | None,
+    role: str | None,
+) -> None:
+    """SSE 收尾记账：停泵关上游、熔断记账、台账 + 日聚合。
+
+    从 `sse_gen` 的 finally 拆到模块级（复杂度棘轮：断流轮询把 `sse_gen`
+    顶到 CC 18、`_stream_response` 顶到 34，超台账 26 与硬顶 28；拆函数
+    降复杂度，不抬台账）。行为与原 finally 逐字一致：断流不记成功也不记
+    失败（不误伤熔断），台账记 client_disconnected。
+    """
+    # 断流/正常结束都走这里：先旗标停泵，再关上游生成器（释放 socket）。
+    closed.set()
+    close = getattr(gen, "close", None)
+    if callable(close):
+        with contextlib.suppress(Exception):
+            close()
+    success = ok and completed and not client_gone
+    if client_gone or not completed:
+        err_in_stream = err_in_stream or "client_disconnected"
+    if success:
+        hub._mark_success(entry)
+    elif not client_gone:
+        hub._mark_failure(entry, err_in_stream or "stream error")
+    from pm.modelhub.ledger import append_call_event
+
+    append_call_event(
+        request_id=request_id,
+        model=entry.name,
+        endpoint=entry.base_url,
+        success=success,
+        latency_ms=int((time.time() - t0) * 1000),
+        attempts=1,
+        failovers=0,
+        http_status=200 if success else None,
+        error_type=err_in_stream,
+        error_msg=err_in_stream,
+        agent=agent,
+        role=role,
+        content_chars=content_chars or None,
+    )
+    record_call(
+        model=entry.name,
+        agent=agent or "(unattributed)",
+        role=role or "",
+        success=success,
+        latency_ms=int((time.time() - t0) * 1000),
+        failovers=0,
+        content_chars=content_chars,
+    )
+
+
 def _stream_response(
     hub: ModelHub,
     req: ChatRequest,
@@ -559,23 +636,12 @@ def _stream_response(
         closed = threading.Event()
         HEARTBEAT = float(os.getenv("PMH_HEARTBEAT_SECONDS", "15") or 15)
 
-        def hb_comment() -> bytes:
-            return f": keep-alive {int(time.time())}\n\n".encode()
-
-        async def downstream_gone() -> bool:
-            if is_disconnected is None:
-                return False
-            try:
-                return bool(await is_disconnected())
-            except Exception:  # noqa: BLE001 - 探测失败不许打死正常流
-                return False
-
         try:
             yield first
             q, closed = _open_frame_pump(gen, request_id, closed)
             last_yield = time.monotonic()
             while True:
-                if await downstream_gone():
+                if await _downstream_gone(is_disconnected):
                     client_gone = True
                     err_in_stream = "client_disconnected"
                     break
@@ -583,7 +649,7 @@ def _stream_response(
                     chunk = await asyncio.to_thread(q.get, True, min(HEARTBEAT, 1.0))
                 except queue.Empty:
                     if time.monotonic() - last_yield >= HEARTBEAT:
-                        yield hb_comment()
+                        yield _hb_comment()
                         last_yield = time.monotonic()
                     continue
                 if chunk is None:
@@ -613,44 +679,20 @@ def _stream_response(
                 + "\n\n"
             ).encode("utf-8")
         finally:
-            # 断流/正常结束都走这里：先旗标停泵，再关上游生成器（释放 socket）。
-            closed.set()
-            close = getattr(gen, "close", None)
-            if callable(close):
-                with contextlib.suppress(Exception):
-                    close()
-            success = ok and completed and not client_gone
-            if client_gone or not completed:
-                err_in_stream = err_in_stream or "client_disconnected"
-            if success:
-                hub._mark_success(entry)
-            elif not client_gone:
-                hub._mark_failure(entry, err_in_stream or "stream error")
-            from pm.modelhub.ledger import append_call_event
-
-            append_call_event(
+            _finalize_sse_stream(
+                hub,
+                entry,
+                gen,
+                closed,
+                ok=ok,
+                completed=completed,
+                client_gone=client_gone,
+                err_in_stream=err_in_stream,
+                content_chars=content_chars,
                 request_id=request_id,
-                model=entry.name,
-                endpoint=entry.base_url,
-                success=success,
-                latency_ms=int((time.time() - t0) * 1000),
-                attempts=1,
-                failovers=0,
-                http_status=200 if success else None,
-                error_type=err_in_stream,
-                error_msg=err_in_stream,
+                t0=t0,
                 agent=agent,
                 role=role,
-                content_chars=content_chars or None,
-            )
-            record_call(
-                model=entry.name,
-                agent=agent or "(unattributed)",
-                role=role or "",
-                success=success,
-                latency_ms=int((time.time() - t0) * 1000),
-                failovers=0,
-                content_chars=content_chars,
             )
 
     # ⚠️ 这个 return 曾经丢过一版（sse_gen 定义完函数就结束了 → stream=true 拿到 None，
