@@ -98,8 +98,13 @@ class PromptIn(BaseModel):
 class CasesIn(BaseModel):
     template: str = Field(default="", max_length=80, description="case_templates/ 下的模板名")
     cases: str = Field(default="", max_length=CASES_MAX_CHARS, description="JSON 数组正文")
+    # 与 CLI assert_mode_arg / OptimizeRequest 同一白名单：此前无 pattern，
+    # bogus 值一路转发到子进程才以 502 + usage 转储的形式爆出来。
     assert_mode: str = Field(
-        default="contains", max_length=40, description="单条没写 mode 时的缺省"
+        default="contains",
+        max_length=40,
+        pattern=r"^(exact|contains|contains-any|not-contains|regex|rule|custom:[a-zA-Z][a-zA-Z0-9_]*)$",
+        description="单条没写 mode 时的缺省",
     )
 
 
@@ -160,6 +165,17 @@ async def panel_cases_check(body: CasesIn) -> JSONResponse:
         except TemplateNotFound as e:
             raise HTTPException(status_code=404, detail=str(e)) from e
     elif body.cases.strip():
+        # 坏 JSON / 非数组 / 空数组是用户输入错，必须在起子进程之前 422：
+        # 此前一路转发，CLI 退出码 2 被翻成 502「转发失败」+ usage 转储，
+        # 用户分不清是自己写错还是功能坏了（2026-12-13 实测）。
+        import json
+
+        try:
+            parsed = json.loads(body.cases)
+        except json.JSONDecodeError as e:
+            raise HTTPException(status_code=422, detail=f"cases 不是合法 JSON：{e}") from e
+        if not isinstance(parsed, list) or not parsed:
+            raise HTTPException(status_code=422, detail="cases 必须是非空 JSON 数组")
         with tempfile.TemporaryDirectory() as d:
             f = Path(d) / "cases.json"
             f.write_text(body.cases, encoding="utf-8")

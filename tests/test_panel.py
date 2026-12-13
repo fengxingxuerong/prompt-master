@@ -476,6 +476,12 @@ def test_panel_data_routes_honor_pm_api_token(client, monkeypatch) -> None:
         ("/api/panel/cases-check", {"template": "", "cases": "   "}),
         ("/api/panel/diff", {"before": "x", "after": ""}),
         ("/api/panel/check", {"prompt": "超长" * 20000}),
+        # 2026-12-13 实测：坏 JSON/非数组/空数组/bogus assert_mode 此前
+        # 一路转发子进程，翻成 502 + usage 转储；用户输入错应 422。
+        ("/api/panel/cases-check", {"cases": "not json"}),
+        ("/api/panel/cases-check", {"cases": "{}"}),
+        ("/api/panel/cases-check", {"cases": "[]"}),
+        ("/api/panel/cases-check", {"template": "support_triage.json", "assert_mode": "bogus"}),
     ],
 )
 def test_bad_requests_are_rejected_before_any_subprocess(

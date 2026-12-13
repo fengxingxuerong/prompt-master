@@ -10,13 +10,16 @@
 
 两条都是"每条断流留一份"，长跑网关下会累积。
 
-测试取的是**同步生成器本体**：把 `StreamingResponse` 换成一个只记参数的壳，
-拿到 `_stream_response` 交给它去流的那支生成器，再对它做 `next()/close()` ——
+测试取的是**生成器本体**：把 `StreamingResponse` 换成一个只记参数的壳，
+拿到 `_stream_response` 交给它去流的那支生成器，再对它做 `anext()/aclose()` ——
+（2026-12-13 起 sse_gen 是 async：同步生成器在线程池里迭代，客户端 RST
+断流取消不到它，真 socket 实测网关把上游整条流消费完还记 success。）
 这样测的是真实代码路径，而不是"Starlette 会不会替我们关"这种别人的实现细节。
 """
 
 from __future__ import annotations
 
+import asyncio
 import time
 from typing import Any
 
@@ -52,7 +55,7 @@ def _req() -> Any:
 
 
 def _capture_stream(monkeypatch: pytest.MonkeyPatch, fake_upstream: Any) -> Any:
-    """跑一次 `_stream_response`，返回它交给 StreamingResponse 的**同步生成器**。"""
+    """跑一次 `_stream_response`，返回它交给 StreamingResponse 的生成器。"""
     captured: dict[str, Any] = {}
 
     class _Capture:
@@ -66,6 +69,22 @@ def _capture_stream(monkeypatch: pytest.MonkeyPatch, fake_upstream: Any) -> Any:
         _FakeHub(_entry()), _req(), [{"role": "user", "content": "hi"}], None, None, {}
     )
     return captured["gen"]
+
+
+def _anext(it: Any) -> Any:
+    return asyncio.run(anext(it))
+
+
+def _aclose(it: Any) -> None:
+    asyncio.run(it.aclose())
+
+
+def _drain(it: Any) -> None:
+    async def collect() -> None:
+        async for _ in it:
+            pass
+
+    asyncio.run(collect())
 
 
 def test_client_disconnect_closes_the_upstream_generator(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -83,9 +102,9 @@ def test_client_disconnect_closes_the_upstream_generator(monkeypatch: pytest.Mon
         return "m1", gen()
 
     it = _capture_stream(monkeypatch, fake_stream_upstream)
-    next(it)  # 首帧
+    _anext(it)  # 首帧
     assert closed == [], "还没断流，上游不该提前关"
-    it.close()  # 模拟客户端断流
+    _aclose(it)  # 模拟客户端断流
     assert closed == ["upstream-closed"], "客户端断流后上游生成器没被 close（socket 泄漏）"
 
 
@@ -107,8 +126,8 @@ def test_disconnect_stops_the_pump(monkeypatch: pytest.MonkeyPatch) -> None:
         return "m1", gen()
 
     it = _capture_stream(monkeypatch, fake_stream_upstream)
-    next(it)
-    it.close()
+    _anext(it)
+    _aclose(it)
     time.sleep(0.05)
     assert gate == ["closed"], "断流后上游仍没被关"
     assert produced < 10_000, "断流后泵仍在把上游读穿"
@@ -136,8 +155,7 @@ def test_stream_call_lands_in_the_daily_aggregate(monkeypatch: pytest.MonkeyPatc
         return "m1", gen()
 
     it = _capture_stream(monkeypatch, fake_stream_upstream)
-    for _ in it:  # 正常跑完
-        pass
+    _drain(it)  # 正常跑完
 
     daily = load_daily()
     # 形状：{日: {calls, success, by_model: {模型: {...}}, ...}}
@@ -199,3 +217,51 @@ def test_pump_queue_is_bounded() -> None:
     pump_src = inspect.getsource(S._pump_frames)
     assert "closed.is_set()" in pump_src
     assert "queue.Full" in pump_src, "队列满了没有退出路径"
+
+
+def test_is_disconnected_poll_stops_upstream_without_marking_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """真 socket 断流路径（2026-12-13 实测）：客户端 RST 后网关曾把上游
+    整条流消费完并记 success。现在 sse_gen 轮询 is_disconnected，
+    下游一走就停泵关上游，且不记成功、不记失败（不误伤熔断）。"""
+    closed: list[str] = []
+    hub = _FakeHub(_entry())
+
+    def fake_stream_upstream(*_a: Any, **_k: Any) -> tuple[str, Any]:
+        def gen() -> Any:
+            try:
+                while True:
+                    yield b'data: {"choices":[{"delta":{"content":"x"}}]}\n\n'
+                    time.sleep(0.01)
+            finally:
+                closed.append("upstream-closed")
+
+        return "m1", gen()
+
+    captured: dict[str, Any] = {}
+
+    class _Capture:
+        def __init__(self, gen: Any, **kwargs: Any):
+            captured["gen"] = gen
+
+    monkeypatch.setattr(S, "stream_upstream", fake_stream_upstream)
+    monkeypatch.setattr(S, "StreamingResponse", _Capture)
+
+    async def gone() -> bool:
+        return True
+
+    S._stream_response(
+        hub,
+        _req(),
+        [{"role": "user", "content": "hi"}],
+        None,
+        None,
+        {},
+        is_disconnected=gone,
+    )
+    _drain(captured["gen"])
+    time.sleep(0.05)
+    assert closed == ["upstream-closed"], "下游已走，上游没被关"
+    assert hub.successes == 0, "客户端断流不许记模型成功"
+    assert hub.failures == [], "客户端断流不许记模型失败（误伤熔断）"
