@@ -38,15 +38,15 @@ classifiers = [
 # 两边的包含关系由 tests/test_packaging.py::test_pyproject_dependencies_match_requirements 钉住
 # （锁里的精确版必须落在范围里）。
 dependencies = [
-    "langgraph~=1.2.11",
-    "langgraph-checkpoint>=4.2,<4.4",
-    "langgraph-checkpoint-sqlite~=3.1.1",
+    "langgraph>=1.2.11,<1.4.0",
+    "langgraph-checkpoint>=4.2,<4.5",
+    "langgraph-checkpoint-sqlite>=3.1.1,<3.3.0",
     "langchain-core>=1.6.2,<1.10.0",
     "langchain-openai>=1.6,<1.9",
     "pydantic>=2.13.5,<2.15.0",
     "python-dotenv~=1.2.3",
-    "fastapi>=0.115.12,<0.166.0",
-    "uvicorn[standard]>=0.34.2,<0.57.0",
+    "fastapi>=0.115.12,<0.169.0",
+    "uvicorn[standard]>=0.34.2,<0.59.0",
     # pm/mcp_server.py（智能体标准协议接入）。必须 <2，理由见上方注释。
     "mcp>=1.30,<3",
 ]
@@ -76,8 +76,8 @@ release = ["build>=1.2", "twine>=5.1"]
 # 避免下次还得临时 pip install 才能出覆盖率数字）
 dev = [
     "pytest==9.2.0",
-    "ruff==0.17.6",
-    "mypy==2.4.1",
+    "ruff==0.17.8",
+    "mypy==2.5.0",
     "pytest-cov==7.1.0",
     "coverage==7.18.0",
     # 本地门禁（.pre-commit-config.yaml 全是 repo:local，只调上面这几个已钉版本的工具，
